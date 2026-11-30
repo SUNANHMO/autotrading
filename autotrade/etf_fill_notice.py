@@ -35,6 +35,6 @@ def flush():
             if qty != ordered or remaining != 0:
                 continue
             symbol = 'U' if code == '069500' else 'D'
-            if send_message(f'{kind} / {symbol} / 최종 체결 평균가 {amount/qty:,.2f}원 / {qty:,}주'):
+            if send_message(f'{symbol}_{amount/qty:,.0f}'):
                 db.execute('UPDATE tracked SET sent=1 WHERE day=? AND code=? AND no=?',key)
                 db.commit()
