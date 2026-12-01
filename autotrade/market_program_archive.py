@@ -38,7 +38,7 @@ def archive_market_program(session, host, token, root, max_pages=2000):
                 raise ValueError('Invalid tick time')
             datetime.strptime(stamp, '%H%M%S')
             for field in FIELDS:
-                int(str(row[field]).replace(',', ''))
+                str(row[field])
             # Preserve distinct ticks sharing a timestamp, and raw API fields.
             rows.setdefault(json.dumps(row, sort_keys=True, ensure_ascii=False), row)
         print(f'ka90005 page={page} rows={len(rows)}', flush=True)
