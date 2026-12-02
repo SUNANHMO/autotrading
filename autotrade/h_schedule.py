@@ -130,6 +130,36 @@ def sync_account_state(token, origin="existing", summary=None):
 	return True
 
 
+async def reset_closing_take_profit(token):
+    """마감 후 신규/기존 보유분 모두 익절 주문 만료 또는 취소 확인."""
+    from c2_program import get_etf_unfilled_orders
+    state = load_state()
+    order_no = state.get("take_profit_order_no")
+    if not order_no:
+        return True
+    code = state.get("code")
+    market = state.get("profit_market")
+    if not code or market not in ("KRX", "NXT"):
+        log("★TP_CLOSE_STATE")
+        return False
+    for attempt in range(5):
+        orders = await asyncio.to_thread(get_etf_unfilled_orders, token, (code,))
+        if orders is not None and not orders:
+            latest = load_state()
+            if latest.get("take_profit_order_no") == order_no:
+                latest["take_profit_order_no"] = None
+                latest["profit_market"] = None
+                save_state(latest)
+            print("[TP_CLOSE] 미체결 없음: 익절 주문번호 초기화")
+            return True
+        if orders is not None and market == "NXT" and attempt == 0:
+            if load_state().get("take_profit_order_no") == order_no:
+                await asyncio.to_thread(cancel_take_profit, token, retain_state=True)
+        await asyncio.sleep(2)
+    log("★TP_CLOSE_UNCONFIRMED")
+    return False
+
+
 _history_alerts = set()
 _history_alert_day = None
 
@@ -761,23 +791,13 @@ async def main():
                     websocket,
                 )
 
+                if token:
+                    await reset_closing_take_profit(token)
+
                 if websocket is None:
                     log("★WEBSK_CANCEL_TAKE_PROFIT")
 
                 else:
-                    state = load_state()
-
-                    if (
-                        state.get("take_profit_order_no")
-                        and state.get("position_origin") == "existing"
-                    ):
-                        order_no = cancel_take_profit(token)
-
-                        if order_no:
-                            log("CANCEL_EXISTING_TP")
-                        else:
-                            log("★CANCEL_EXISTING_TP")
-
                     await asyncio.sleep(2)
 
                     summary = get_account_summary(token)

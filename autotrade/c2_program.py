@@ -604,13 +604,13 @@ def find_take_profit_order(token, code):
 	return None, None
 
 
-def get_etf_unfilled_orders(token):
+def get_etf_unfilled_orders(token, codes=("069500", "114800")):
     """
     ETF 두 종목의 전체 미체결 매수/매도 주문 조회.
     조회 실패 또는 페이지 누락 가능성이 있으면 None 반환.
     정상 조회 후 미체결 주문이 없으면 [] 반환.
     """
-    etf_codes = ("069500", "114800")
+    etf_codes = codes
     params = {
         "all_stk_tp": "0",
         "trde_tp": "0",
@@ -639,7 +639,7 @@ def get_etf_unfilled_orders(token):
             if return_code is None or str(return_code).strip() != "0":
                 raise ValueError(f"미체결 조회 API 오류: {result}")
 
-            orders = result.get("oso", [])
+            orders = result.get("oso")
             if not isinstance(orders, list):
                 raise ValueError("미체결 주문 목록 형식 오류")
 

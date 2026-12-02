@@ -314,7 +314,7 @@ def take_profit_krx(token):
 # 기존 주도주 익절 주문 취소
 # ==========================================================
 
-def cancel_take_profit(token):
+def cancel_take_profit(token, *, retain_state=False):
 	state = load_state()
 
 	order_no = state.get("take_profit_order_no")
@@ -345,15 +345,15 @@ def cancel_take_profit(token):
 
 	cancel_order_no = result.get("ord_no")
 
-	if not cancel_order_no:
+	if str(result.get("return_code")) != "0" or not cancel_order_no:
 		log("★CANCEL")
 		print("익절 취소 결과 확인 필요:", result)
 		return None
 
-	state["take_profit_order_no"] = None
-	state["profit_market"] = None
-
-	save_state(state)
+	if not retain_state:
+		state["take_profit_order_no"] = None
+		state["profit_market"] = None
+		save_state(state)
 
 	print(
 		f"익절 취소 접수: "
