@@ -21,11 +21,18 @@ def _track_notice(code, number, kind, qty):
 CODES = {"KODEX200": "069500", "INVERSE": "114800"}
 
 
-def _account_qty(token, *, closing=False):
+def _account_qty(token, *, closing=False, websocket=None):
     account = get_account(token)
     if not isinstance(account, dict) or not isinstance(account.get("stk_acnt_evlt_prst"), list):
         return None
     holdings = _parse_holdings(account)
+    if websocket is not None:
+        day = datetime.now().strftime("%Y%m%d")
+        for h in holdings:
+            if h["code"] in CODES.values() and h["buy_price"] > 0:
+                key = (day, h["code"])
+                if key not in websocket.etf_buy_fills:
+                    websocket.etf_stop_basis[key] = h["buy_price"]
     # 재시작 직후 주도주 상태 파일이 비어 있어도 실제 주도주 보유를 우선한다.
     if not closing and any(h["code"] not in CODES.values() for h in holdings):
         return "LEAD_HOLDING"
@@ -48,7 +55,18 @@ def reconcile_etf(token, websocket, target, *, lead_priority=False, closing=Fals
     if target not in ("NONE", *CODES):
         return "INVALID_TARGET"
     state = load_state()
-    qty = _account_qty(token, closing=closing)
+    day = datetime.now().strftime("%Y%m%d")
+    qty = _account_qty(token, closing=closing, websocket=websocket)
+    if websocket is not None and state.get("stop_day") != day:
+        hits = [(code, websocket.etf_stop_hits[(day, code)]) for code in CODES.values()
+                if (day, code) in websocket.etf_stop_hits]
+        if hits:
+            code, price = hits[0]
+            state.update(stop_day=day, stop_code=code, stop_price=price)
+            save_state(state)
+            log(f"{datetime.now():%H:%M:%S} / {'U' if code == '069500' else 'D'}_STOP_{price:,}")
+    stopped = state.get("stop_day") == day
+    closing = closing or stopped
     orders = get_etf_unfilled_orders(token)
     if qty is None or orders is None:
         return "WAIT_ACCOUNT"
@@ -115,7 +133,7 @@ def reconcile_etf(token, websocket, target, *, lead_priority=False, closing=Fals
                 if number:
                     state.update(closing_order_no=str(number), closing_code=code)
                     save_state(state)
-                    _track_notice(code, number, "마감 매도", held)
+                    _track_notice(code, number, "손절 매도" if stopped else "마감 매도", held)
                 return "CLOSING_SELL_SUBMITTED" if number else "CLOSING_SELL_FAILED"
         return "CLOSING_FLAT"
 

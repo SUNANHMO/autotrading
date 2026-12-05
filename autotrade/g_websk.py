@@ -51,6 +51,9 @@ class WebSocketClient:
 
 		# ETF 종목별 실시간 호가 저장
 		self.etf_expected = {}
+		self.etf_stop_basis = {}
+		self.etf_stop_hits = {}
+		self.etf_buy_fills = {}
 		self.etf_open = {}
 		self.etf_traded = set()
 		self.etf_quote_data = {
@@ -377,6 +380,11 @@ class WebSocketClient:
 						tm = str(values.get("20") or "")
 						if opening > 0 and len(tm) == 6 and tm.isdigit():
 							self.etf_open.setdefault((day, code), (opening, tm))
+					price = self._to_int(values.get("10"))
+					key = (datetime.now().strftime("%Y%m%d"), code)
+					basis = self.etf_stop_basis.get(key, 0)
+					if price > 0 and basis > 0 and price * 100 < basis * 98:
+						self.etf_stop_hits.setdefault(key, price)
 					self._handle_etf_quote(code, values)
 
 				# 기존 선도주 처리 유지
@@ -707,6 +715,11 @@ class WebSocketClient:
 		if etf_code in ETF_CODES:
 			if status == "체결" and values.get("902") not in (None, ""):
 				from etf_fill_notice import record
+				if str(values.get("905") or "").strip() == "+매수" and fill_no and fill_price > 0 and fill_qty > 0:
+					key = (datetime.now().strftime("%Y%m%d"), etf_code)
+					fills = self.etf_buy_fills.setdefault(key, {})
+					fills[(str(order_no), str(fill_no))] = (fill_price, fill_qty)
+					self.etf_stop_basis[key] = sum(p*q for p,q in fills.values()) / sum(q for p,q in fills.values())
 				try:
 					record(etf_code, order_no, fill_no, fill_price, fill_qty, remain_qty, values.get("908"))
 				except Exception as exc:

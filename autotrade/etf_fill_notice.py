@@ -38,11 +38,11 @@ def flush():
             if qty != ordered or remaining != 0:
                 continue
             symbol = 'U' if code == '069500' else 'D'
-            if kind in ('마감 매도', '동시호가 매수'):
+            if kind in ('마감 매도', '손절 매도', '동시호가 매수'):
                 row = db.execute('SELECT fill_time FROM fills WHERE day=? AND code=? AND no=? AND remaining=0 ORDER BY fill_time DESC LIMIT 1', key).fetchone()
                 tm = str(row[0] or '') if row else ''
                 clock = f'{tm[:2]}:{tm[2:4]}:{tm[4:6]}' if len(tm) >= 6 and tm[:6].isdigit() else '체결시간없음'
-                side = 'S' if kind == '마감 매도' else 'B'
+                side = 'S' if kind in ('마감 매도', '손절 매도') else 'B'
                 suffix = ' / OK' if side == 'B' else ''
                 sent = send_message(f'{clock} / {symbol}_{side}_{amount/qty:,.0f}{suffix}')
             elif kind == '일반 매수':

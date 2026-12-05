@@ -152,7 +152,10 @@ class EtfLiveScheduler:
             return
 
         # 주문 진행 상태는 수급 이벤트가 없어도 계좌/미체결 조회로 갱신한다.
-        if time.monotonic() - self.last_order_check < 2.0:
+        urgent = (websocket is not None and any(
+            day == now.strftime("%Y%m%d") for day, code in websocket.etf_stop_hits)
+            and load_state().get("stop_day") != now.strftime("%Y%m%d"))
+        if not urgent and time.monotonic() - self.last_order_check < 2.0:
             return
         self.last_order_check = time.monotonic()
         state = load_state()
