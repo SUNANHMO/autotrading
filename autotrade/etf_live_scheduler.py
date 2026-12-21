@@ -37,9 +37,9 @@ class EtfLiveScheduler:
                 record = self.atr20_task.result()
                 if record["day"] == day:
                     self.atr20 = record
-                    print("[KOSPI200 ATR20]", record)
+                    print("[KOSPI200 ATR10]", record)
             except Exception as exc:
-                print("[KOSPI200 ATR20] 조회 실패:", exc)
+                print("[KOSPI200 ATR10] 조회 실패:", exc)
             self.atr20_task = None
         if (self.atr20 is None and self.atr20_task is None
                 and time.monotonic() - self.atr20_attempt >= 60):
@@ -117,7 +117,7 @@ class EtfLiveScheduler:
                 self.last_order_check = 0.0
             elif now.strftime("%H%M%S") >= "090100" and not self.gap_wait_warned:
                 self.gap_wait_warned = True
-                log("★ETF_ATR20_WAIT" if raw else "★ETF_GAP_WAIT")
+                log("★ETF_ATR10_WAIT" if raw else "★ETF_GAP_WAIT")
 
         # 최초 신호의 호가가 없으면 유효한 호가를 기다린다.
         state = load_state()
