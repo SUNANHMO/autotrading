@@ -399,7 +399,7 @@ class WebSocketClient:
 					price = self._to_int(values.get("10"))
 					key = (datetime.now().strftime("%Y%m%d"), code)
 					basis = self.etf_stop_basis.get(key, 0)
-					if price > 0 and basis > 0 and price * 100 < basis * 978:
+					if price > 0 and basis > 0 and price * 1000 < basis * 978:
 						self.etf_stop_hits.setdefault(key, price)
 					self._handle_etf_quote(code, values)
 
