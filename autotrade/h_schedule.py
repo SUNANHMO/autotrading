@@ -353,14 +353,11 @@ async def main():
         "force_sell": False,
         "buy_check": False,
         "cancel_tp": False,
-        "history_test": False,
         "recovery_check_logged": False,
         "websocket_started": False,
     }
 
     ACCOUNT_RETRY_INTERVAL = 5
-    ETF_HISTORY_RETRY_INTERVAL = 60
-    last_etf_history_attempt = 0.0
 
     last_account_retry = {
         "token": 0.0,
@@ -374,7 +371,6 @@ async def main():
             if now.date() != last_date:
                 last_date = now.date()
                 token = None
-                last_etf_history_attempt = 0.0
                 etf_live.reset_day()
                 
                 for key in executed:
@@ -396,7 +392,7 @@ async def main():
                 await asyncio.sleep(30)
                 continue
 
-            if not executed["history_test"] and token is None:
+            if token is None:
                 token = get_token()
 
             if (
@@ -411,50 +407,12 @@ async def main():
                 print("BACKGROUND WEBSOCKET START REQUESTED")
 
             if token and TOKEN_TIME <= current < MONITOR_END_TIME:
-                etf_live.prepare_ma60(token, now)
+                etf_live.prepare_atr20(token, now)
 
-            # 장중 과거 수급 조회: 실패 또는 오래된 기록이면 완료 처리하지 않는다.
-            # 이 검사는 ETF 주문 차단을 해제하지 않는다.
-            if (
-                token
-                and MONITOR_START_TIME <= current < MONITOR_END_TIME
-                and not executed["history_test"]
-                and time.monotonic() - last_etf_history_attempt
-                    >= ETF_HISTORY_RETRY_INTERVAL
-            ):
-                last_etf_history_attempt = time.monotonic()
-                history_rows = await asyncio.to_thread(
-                    check_program_history, token, "005930",
-                )
-
-                if history_rows:
-                    # 08:59:55부터 08:30 이후의 당일 기록으로 기준점을 복원한다.
-                    # 장 시작 전에는 09:00 이후 기록이 아직 없어도 정상이다.
-                    available_rows = [
-                        row for row in history_rows
-                        if KRX_TAKE_PROFIT_TIME.replace(":", "") <= row["tm"] <= current.replace(":", "")
-                    ]
-                    if available_rows:
-                        first_time = available_rows[0]["tm"]
-                        latest_time = available_rows[-1]["tm"]
-                        latest_dt = datetime.strptime(
-                            now.strftime("%Y%m%d") + latest_time,
-                            "%Y%m%d%H%M%S",
-                        )
-                        age = (now - latest_dt).total_seconds()
-                        if first_time <= MONITOR_START_TIME.replace(":", "") and 0 <= age <= 180:
-                            executed["history_test"] = True
-                            print("ETF 과거 수급 최신성 검사 통과")
-                            etf_live.initialize(history_rows, now)
-                        else:
-                            history_alert_once("★ETF_HISTORY_STALE_OR_INCOMPLETE")
-                            print(f"[ETF 과거 수급 미완료] 최초={first_time}, 최신={latest_time}, 지연={age:.0f}초")
-                    else:
-                        history_alert_once("★ETF_HISTORY_NO_MARKET_ROWS")
-
-            # ETF 감시 준비는 MONITOR_START_TIME부터, 실제 주문은 09:00 이후.
-            # 미체결 대기/호가 고정/주도주 우선 로직은 그대로 유지한다.
-            if token and executed["history_test"] and relative_time(MONITOR_START_TIME, 5) <= current < MONITOR_END_TIME:
+            # ATR entry is independent of Samsung program history.
+            if token and relative_time(MONITOR_START_TIME, 5) <= current < MONITOR_END_TIME:
+                if not etf_live.ready:
+                    etf_live.initialize(now)
                 await etf_live.tick(token, websocket, now)
 
             # 15:20 이후 ETF 지정가 주문 정리 및 시장가 청산

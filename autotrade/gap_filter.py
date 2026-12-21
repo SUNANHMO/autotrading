@@ -23,30 +23,33 @@ def opening_gap(values):
         if min(current, opening, previous) <= 0:
             return None
         gap = (opening - previous) * 100 / previous
-        target = 'INVERSE' if gap >= 2 else 'KODEX200' if gap <= -2 else None
         return {'opening': str(opening), 'previous': str(previous),
-                'gap_pct': str(gap), 'override': target}
+                'gap_pct': str(gap)}
     except (KeyError, ValueError, TypeError, InvalidOperation, ArithmeticError):
         return None
 
 
-def regime_gap(gap, slope):
-    """None means wait for valid MA60 data; flat uses FIRST."""
-    pct = Decimal(gap['gap_pct'])
-    result = dict(gap, override=None, ma60_slope=None)
-    if abs(pct) < 2:
-        return result
-    if slope is None or slope.get('slope') not in ('UP', 'DOWN', 'FLAT'):
+def atr_gap(gap, record):
+    if not record:
         return None
-    # REST and websocket may use different index scales.
     previous = Decimal(gap['previous'])
-    close = Decimal(slope['last_close'])
-    if previous not in (close, close / 100):
+    close = Decimal(record['last_close'])
+    if previous == close:
+        scale = Decimal(1)
+    elif previous == close / 100:
+        scale = Decimal(100)
+    else:
         return None
-    direction = slope['slope']
-    result.update(ma60_slope=direction, ma60=slope['ma60'],
-                  previous_ma60=slope['previous_ma60'], ma60_last_date=slope['last_date'])
-    if direction != 'FLAT':
-        up = (pct > 0) == (direction == 'UP')
-        result['override'] = 'KODEX200' if up else 'INVERSE'
-    return result
+    atr = Decimal(record['atr']) / scale
+    if atr <= 0:
+        return None
+    ratio = (Decimal(gap['opening']) - previous) / atr
+    magnitude = abs(ratio)
+    reverse = Decimal('0.3') <= magnitude < Decimal('0.7')
+    target = 'NONE' if ratio == 0 else ('KODEX200' if (ratio > 0) != reverse else 'INVERSE')
+    return dict(gap, ratio=str(ratio), override=target, atr=str(atr))
+
+
+def entry_notice(state, target, price, now):
+    ratio = Decimal(state['gap_decision']['ratio'])
+    return f"{now:%H:%M:%S} / {ratio:+.2f} / {'U' if target == 'KODEX200' else 'D'}_{price:,}"

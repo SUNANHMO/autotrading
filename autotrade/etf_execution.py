@@ -5,6 +5,7 @@
 """
 from datetime import datetime
 from telegram_log import log
+from gap_filter import entry_notice
 from d_account import get_account, _parse_holdings
 from c2_program import get_etf_unfilled_orders
 from f_order import (etf_buy, etf_market_sell,
@@ -208,7 +209,7 @@ def reconcile_etf(token, websocket, target, *, lead_priority=False, closing=Fals
                          etf_waiting_for_lead_exit=False)
             save_state(state)
             symbol = "U" if target == "KODEX200" else "D"
-            log(f"{datetime.now():%H:%M:%S} / {symbol}_B_{buy_price:,}")
+            log(entry_notice(state,target,buy_price,datetime.now()) if state.get("atr_version") == 1 else f"{datetime.now():%H:%M:%S} / {symbol}_B_{buy_price:,}")
             _track_notice(desired, number, "일반 매수", buy_qty)
         return "BUY_SUBMITTED" if number else "BUY_FAILED"
 
