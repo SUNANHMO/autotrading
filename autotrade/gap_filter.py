@@ -45,7 +45,7 @@ def atr_gap(gap, record):
         return None
     ratio = (Decimal(gap['opening']) - previous) / atr
     magnitude = abs(ratio)
-    reverse = Decimal('0.32') <= magnitude < Decimal('0.68')
+    reverse = Decimal('0.26') <= magnitude < Decimal('0.68')
     target = 'NONE' if ratio == 0 else ('KODEX200' if (ratio > 0) != reverse else 'INVERSE')
     return dict(gap, ratio=str(ratio), override=target, atr=str(atr))
 
