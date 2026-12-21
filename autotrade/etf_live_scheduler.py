@@ -23,6 +23,7 @@ class EtfLiveScheduler:
         self.last_close_check = 0.0
         self.last_logged_status = None
         self.last_quote_wait_logged = None
+        self.gap_wait_warned = False
 
     def initialize(self, rows, now):
         # 과거 이력의 실제 마지막 시각까지 재생해 신호 기준점을 복원한다.
@@ -37,9 +38,15 @@ class EtfLiveScheduler:
             self.mode_change_blocked = True
             print("[ETF] 구버전 장중 전환: 신규 주문 차단, 마감 청산 유지")
         if not same_day:
-            state.update(signal_target=None, signal_prices={}, signal_initial_entry=False,
+            state.update(gap_decision=None, gap_target=None, gap_signal_armed=False,
+                         signal_target=None, signal_prices={}, signal_initial_entry=False,
                          pending_quote_target=None, pending_quote_required=None,
                          opening_notice_pending=False, opening_notice_blocked=False)
+        if same_day and not before.get("gap_decision") and (before.get("active_stage") or before.get("signal_target")):
+            # 기존 당일 주문 방향은 배포로 바꾸지 않는다.
+            state["gap_decision"] = {"legacy": True}
+            state["gap_target"] = before.get("active_target") or before.get("signal_target") or before.get("first_position")
+            state["gap_signal_armed"] = True
         if not self.mode_change_blocked:
             state["first_only_version"] = 1
         for key in ("execution_dc20_enabled", "virtual_position", "virtual_high", "virtual_low", "dc_daily_high", "dc_daily_low"):
@@ -47,11 +54,11 @@ class EtfLiveScheduler:
         save_state(state)
         self.ready = True
         print(f"[ETF 최초 방향 복원] {pos}, {count}건, 마지막={last_time}, 순매수={net}")
-        # 과거 신호에 대한 호가가 없으므로 과거 신호로 소급 주문하지 않는다.
+        # 복원한 최초 방향은 갭과 최신 호가가 확보된 뒤에만 사용한다.
 
     @staticmethod
     def _execution_target(state):
-        return state.get("first_position", "NONE")
+        return state.get("gap_target") or "NONE"
 
     @staticmethod
     def _flow(now):
@@ -102,20 +109,40 @@ class EtfLiveScheduler:
                 target = first_direction(net) if previous == "NONE" else previous
                 if target != previous:
                     state["first_position"] = target
-                    quotes = self._capture_quotes(websocket, (target,))
-                    state.update(signal_target=target if quotes else None,
-                                 signal_prices=quotes or {}, signal_initial_entry=True,
-                                 pending_quote_required=[target] if not quotes else None,
-                                 pending_quote_target=target if not quotes else None)
-                    symbol = "U" if target == "KODEX200" else "D"
-                    clock = f"{tm[:2]}:{tm[2:4]}:{tm[4:6]}"
-                    if quotes:
-                        log(f"{clock} / {symbol}_B_{quotes[target]['bid']:,}")
-                    else:
-                        state["opening_notice_pending"] = True
-                        state["opening_notice_blocked"] = False
-                        log(f"{clock} / {symbol}_B_호가없음")
                 save_state(state)
+
+        # 지수 시가 확인 전에는 어떤 ETF 신규 주문도 만들지 않는다.
+        state = load_state()
+        day = now.strftime("%Y%m%d")
+        if state.get("date") == day and not state.get("gap_decision"):
+            gap = getattr(websocket, "kospi200_gap", {}).get(day)
+            if gap is not None:
+                state["gap_decision"] = gap
+                save_state(state)
+                log(f"GAP_{float(gap['gap_pct']):+.2f}% / " +
+                    ({"INVERSE": "D", "KODEX200": "U"}.get(gap["override"], "FIRST")))
+            elif now.strftime("%H%M%S") >= "090100" and not self.gap_wait_warned:
+                self.gap_wait_warned = True
+                log("★ETF_GAP_WAIT")
+        if (state.get("date") == day and state.get("gap_decision")
+                and state.get("first_position") in ("KODEX200", "INVERSE")
+                and not state.get("gap_signal_armed") and not self.mode_change_blocked):
+            target = state["gap_decision"].get("override") or state.get("first_position")
+            if target in ("KODEX200", "INVERSE"):
+                state.update(gap_target=target, gap_signal_armed=True)
+                quotes = self._capture_quotes(websocket, (target,))
+                state.update(signal_target=target if quotes else None,
+                             signal_prices=quotes or {}, signal_initial_entry=True,
+                             pending_quote_required=[target] if not quotes else None,
+                             pending_quote_target=target if not quotes else None)
+                symbol = "U" if target == "KODEX200" else "D"
+                if quotes:
+                    log(f"{now:%H:%M:%S} / {symbol}_B_{quotes[target]['bid']:,}")
+                else:
+                    state.update(opening_notice_pending=False, opening_notice_blocked=False)
+                    log(f"{now:%H:%M:%S} / {symbol}_B_호가없음")
+                save_state(state)
+                self.last_order_check = 0.0
 
         # 최초 신호의 호가가 없으면 유효한 호가를 기다린다.
         state = load_state()
@@ -128,15 +155,6 @@ class EtfLiveScheduler:
             elif state.get("signal_target") != pending:
                 required = state.get("pending_quote_required") or (pending,)
                 quotes = self._capture_quotes(websocket, required)
-                if (not quotes and state.get("signal_initial_entry")
-                        and websocket is not None):
-                    code = "069500" if pending == "KODEX200" else "114800"
-                    expected = websocket.get_etf_expected(code)
-                    if expected:
-                        unit = 5 if pending == "KODEX200" else 1
-                        price = ((expected * 1002 + 1000 * unit - 1) // (1000 * unit)) * unit
-                        quotes = {pending: {"bid": price, "ask": 0, "opening_expected": expected}}
-                        self.last_order_check = 0.0
                 if quotes:
                     state["signal_target"] = pending
                     state["signal_prices"] = quotes
