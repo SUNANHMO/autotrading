@@ -23,7 +23,7 @@ def _positive_index(value):
     return number
 
 
-def _fetch_previous_closes(token, trading_day):
+def _fetch_previous_closes(token, trading_day, index_code="001", count=20):
     # 당일 일봉(진행 중)을 처음부터 조회하지 않도록 기준일을 전일로 지정.
     cutoff = trading_day.strftime("%Y%m%d")
     base_dt = (trading_day - timedelta(days=1)).strftime("%Y%m%d")
@@ -38,14 +38,14 @@ def _fetch_previous_closes(token, trading_day):
         response = requests.post(
             f"{REST_HOST}/api/dostk/chart",
             headers=headers,
-            json={"inds_cd": "001", "base_dt": base_dt},
+            json={"inds_cd": index_code, "base_dt": base_dt},
             timeout=15,
         )
         response.raise_for_status()
         body = response.json()
         if not isinstance(body, dict) or str(body.get("return_code")) != "0":
             raise ValueError(f"ka20006 응답 오류: {body}")
-        if str(body.get("inds_cd", "001")) != "001":
+        if str(body.get("inds_cd", index_code)) != index_code:
             raise ValueError("KOSPI 업종코드 불일치")
         rows = body.get("inds_dt_pole_qry")
         if not isinstance(rows, list):
@@ -59,7 +59,7 @@ def _fetch_previous_closes(token, trading_day):
             if day in closes and closes[day] != close:
                 raise ValueError(f"중복 날짜 종가 불일치: {day}")
             closes[day] = close
-        if len(closes) >= 20:
+        if len(closes) >= count:
             break
         cont = response.headers.get("cont-yn", "N").strip().upper()
         key = response.headers.get("next-key", "").strip()
@@ -68,12 +68,12 @@ def _fetch_previous_closes(token, trading_day):
         seen_keys.add(key)
         headers["cont-yn"], headers["next-key"] = "Y", key
     days = sorted(closes, reverse=True)
-    if len(days) < 20:
+    if len(days) < count:
         raise ValueError(f"전일 이전 일봉 부족: {len(days)}개")
     # 연휴/휴장 포함 7일 넘게 최신 일봉이 없으면 오래된 데이터로 차단.
     if (trading_day - datetime.strptime(days[0], "%Y%m%d").date()).days > 7:
         raise ValueError(f"최근 일봉 오래됨: {days[0]}")
-    return [(day, closes[day]) for day in days[:20]]
+    return [(day, closes[day]) for day in days[:count]]
 
 
 def refresh_kospi_ma20_gate(token, trading_day=None):

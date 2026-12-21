@@ -28,3 +28,25 @@ def opening_gap(values):
                 'gap_pct': str(gap), 'override': target}
     except (KeyError, ValueError, TypeError, InvalidOperation, ArithmeticError):
         return None
+
+
+def regime_gap(gap, slope):
+    """None means wait for valid MA60 data; flat uses FIRST."""
+    pct = Decimal(gap['gap_pct'])
+    result = dict(gap, override=None, ma60_slope=None)
+    if abs(pct) < 2:
+        return result
+    if slope is None or slope.get('slope') not in ('UP', 'DOWN', 'FLAT'):
+        return None
+    # REST and websocket may use different index scales.
+    previous = Decimal(gap['previous'])
+    close = Decimal(slope['last_close'])
+    if previous not in (close, close / 100):
+        return None
+    direction = slope['slope']
+    result.update(ma60_slope=direction, ma60=slope['ma60'],
+                  previous_ma60=slope['previous_ma60'], ma60_last_date=slope['last_date'])
+    if direction != 'FLAT':
+        up = (pct > 0) == (direction == 'UP')
+        result['override'] = 'KODEX200' if up else 'INVERSE'
+    return result

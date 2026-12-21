@@ -10,6 +10,8 @@ from etf_state import load_state, save_state
 from etf_strategy import replay_first_history, first_direction
 from telegram_log import log, send_message
 from etf_fill_notice import flush
+from kospi200_ma60 import fetch_slope
+from gap_filter import regime_gap
 
 
 class EtfLiveScheduler:
@@ -17,6 +19,12 @@ class EtfLiveScheduler:
         self.reset_day()
 
     def reset_day(self):
+        old_task = getattr(self, "ma60_task", None)
+        if old_task is not None and not old_task.done():
+            old_task.cancel()
+        self.ma60_task = None
+        self.ma60 = None
+        self.ma60_attempt = float("-inf")
         self.ready = False
         self.mode_change_blocked = False
         self.last_order_check = 0.0
@@ -24,6 +32,24 @@ class EtfLiveScheduler:
         self.last_logged_status = None
         self.last_quote_wait_logged = None
         self.gap_wait_warned = False
+
+    def prepare_ma60(self, token, now):
+        day = now.strftime("%Y%m%d")
+        if self.ma60_task is not None and self.ma60_task.done():
+            try:
+                record = self.ma60_task.result()
+                if record["day"] == day:
+                    self.ma60 = record
+                    print("[KOSPI200 MA60]", record)
+                    log("ETF_MA60_" + record["slope"])
+            except Exception as exc:
+                print("[KOSPI200 MA60] 조회 실패:", exc)
+                log("★ETF_MA60_DATA")
+            self.ma60_task = None
+        if (self.ma60 is None and self.ma60_task is None
+                and time.monotonic() - self.ma60_attempt >= 60):
+            self.ma60_attempt = time.monotonic()
+            self.ma60_task = asyncio.create_task(asyncio.to_thread(fetch_slope, token, now.date()))
 
     def initialize(self, rows, now):
         # 과거 이력의 실제 마지막 시각까지 재생해 신호 기준점을 복원한다.
@@ -117,13 +143,15 @@ class EtfLiveScheduler:
         if state.get("date") == day and not state.get("gap_decision"):
             gap = getattr(websocket, "kospi200_gap", {}).get(day)
             if gap is not None:
+                gap = regime_gap(gap, self.ma60 if self.ma60 and self.ma60.get("day") == day else None)
+            if gap is not None:
                 state["gap_decision"] = gap
                 save_state(state)
                 log(f"GAP_{float(gap['gap_pct']):+.2f}% / " +
                     ({"INVERSE": "D", "KODEX200": "U"}.get(gap["override"], "FIRST")))
             elif now.strftime("%H%M%S") >= "090100" and not self.gap_wait_warned:
                 self.gap_wait_warned = True
-                log("★ETF_GAP_WAIT")
+                log("★ETF_MA60_WAIT" if getattr(websocket, "kospi200_gap", {}).get(day) is not None else "★ETF_GAP_WAIT")
         if (state.get("date") == day and state.get("gap_decision")
                 and state.get("first_position") in ("KODEX200", "INVERSE")
                 and not state.get("gap_signal_armed") and not self.mode_change_blocked):

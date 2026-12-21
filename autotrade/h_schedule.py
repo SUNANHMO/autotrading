@@ -410,6 +410,9 @@ async def main():
                 executed["websocket_started"] = True
                 print("BACKGROUND WEBSOCKET START REQUESTED")
 
+            if token and TOKEN_TIME <= current < MONITOR_END_TIME:
+                etf_live.prepare_ma60(token, now)
+
             # 장중 과거 수급 조회: 실패 또는 오래된 기록이면 완료 처리하지 않는다.
             # 이 검사는 ETF 주문 차단을 해제하지 않는다.
             if (
