@@ -1,4 +1,4 @@
-"""키움 ka20006 KOSPI 종합지수 전일 20일선 신규매수 게이트."""
+"""키움 ka20006 KOSPI 및 KOSPI200 전일 20일선 신규매수 게이트."""
 import json
 import os
 import tempfile
@@ -80,21 +80,26 @@ def refresh_kospi_ma20_gate(token, trading_day=None):
     trading_day = trading_day or date.today()
     record = {"trading_day": trading_day.strftime("%Y%m%d"), "allowed": False}
     try:
-        rows = _fetch_previous_closes(token, trading_day)
-        yesterday_close = rows[0][1]
-        ma20 = sum(close for _, close in rows) / 20
-        record.update({
-            "allowed": yesterday_close > ma20,
-            "last_date": rows[0][0],
-            "last_close": yesterday_close / 100,
-            "ma20": ma20 / 100,
-            "count": len(rows),
-        })
-        print(f"[KOSPI MA20] {rows[0][0]} 종가={yesterday_close / 100:.2f}, "
-              f"MA20={ma20 / 100:.2f}, "
-              f"주도주매수={'허용' if record['allowed'] else '차단'}")
+        for label, code in (("kospi", "001"), ("kospi200", "201")):
+            rows = _fetch_previous_closes(token, trading_day, index_code=code)
+            yesterday_close = rows[0][1]
+            ma20 = sum(close for _, close in rows) / 20
+            record[label] = {
+                "allowed": yesterday_close * 20 > sum(close for _, close in rows),
+                "last_date": rows[0][0],
+                "last_close": yesterday_close / 100,
+                "ma20": ma20 / 100,
+                "count": len(rows),
+            }
+            print(f"[{label.upper()} MA20] {rows[0][0]} 종가={yesterday_close / 100:.2f}, "
+                  f"MA20={ma20 / 100:.2f}, "
+                  f"{'O' if record[label]['allowed'] else 'X'}")
+        if record["kospi"]["last_date"] != record["kospi200"]["last_date"]:
+            raise ValueError("두 지수의 최근 거래일 불일치")
+        record["allowed"] = all(record[k]["allowed"] for k in ("kospi", "kospi200"))
         log("LEAD_MA20 : O" if record["allowed"] else "LEAD_MA20 : X")
     except Exception as exc:
+        record["allowed"] = False
         record["error"] = str(exc)
         print(f"[KOSPI MA20] 조회/검증 실패, 주도주 매수 차단: {exc}")
         log("★LEAD_MA20_DATA")
@@ -119,6 +124,11 @@ def read_kospi_ma20_gate(trading_day=None):
     try:
         record = json.loads(STATE_PATH.read_text(encoding="utf-8"))
         return (record.get("trading_day") == trading_day.strftime("%Y%m%d")
-                and record.get("allowed") is True and record.get("count") == 20)
+                and record.get("allowed") is True
+                and all(isinstance(record.get(k), dict)
+                        and record[k].get("allowed") is True
+                        and record[k].get("count") == 20
+                        for k in ("kospi", "kospi200"))
+                and record["kospi"].get("last_date") == record["kospi200"].get("last_date"))
     except (OSError, ValueError, TypeError):
         return False
