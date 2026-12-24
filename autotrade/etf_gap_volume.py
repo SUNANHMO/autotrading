@@ -1,0 +1,154 @@
+"""Frozen gap/volume strategy. REST index prices use 100x integer units."""
+from datetime import datetime, timedelta
+from decimal import Decimal
+import requests
+from a_config import REST_HOST
+
+VERSION = 3
+VOLUME_THRESHOLD = Decimal('1.20')
+UP, DOWN, NONE, WAIT = 'KODEX200', 'INVERSE', 'NONE', 'WAIT_TOUCH'
+
+
+def positive(value, zero=False):
+    n = abs(Decimal(str(value).strip().replace(',', '')))
+    if not n.is_finite() or (not zero and n <= 0):
+        raise ValueError('invalid numeric field')
+    return n
+
+
+def pages(token, api, payload, key):
+    headers = {'Content-Type':'application/json;charset=UTF-8', 'authorization':f'Bearer {token}', 'api-id':api, 'cont-yn':'N','next-key':''}
+    seen = set()
+    for _ in range(20):
+        r = requests.post(f'{REST_HOST}/api/dostk/chart', headers=headers, json=payload, timeout=10)
+        r.raise_for_status()
+        b = r.json()
+        if str(b.get('return_code')) != '0' or str(b.get('inds_cd','201')) != '201' or not isinstance(b.get(key),list):
+            raise ValueError(f'invalid {api} response')
+        yield b[key]
+        nxt = r.headers.get('next-key','').strip()
+        if r.headers.get('cont-yn','N').upper() != 'Y':
+            return
+        if not nxt or nxt in seen:
+            raise ValueError('invalid continuation')
+        seen.add(nxt)
+        headers.update({'cont-yn':'Y','next-key':nxt})
+
+
+def daily_bars(rows, cutoff):
+    bars = {}
+    for r in rows:
+        day = str(r['dt']); datetime.strptime(day,'%Y%m%d')
+        if day >= cutoff: continue
+        pair = (positive(r['open_pric']),positive(r['cur_prc']))
+        if day in bars and bars[day] != pair: raise ValueError('conflicting daily bars')
+        bars[day] = pair
+    return bars
+
+
+def minute_bar(r):
+    ts = str(r['cntr_tm']); datetime.strptime(ts,'%Y%m%d%H%M%S')
+    o,h,l,c = (positive(r[k]) for k in ('open_pric','high_pric','low_pric','cur_prc'))
+    v = positive(r['trde_qty'],zero=True)
+    if not l <= min(o,c) <= max(o,c) <= h: raise ValueError('invalid minute OHLC')
+    return ts, (o,h,l,c,v)
+
+
+def history_record(daily, first, trading_day):
+    days = sorted(daily)[-11:]
+    if len(days) != 11 or (trading_day-datetime.strptime(days[-1],'%Y%m%d').date()).days > 7:
+        raise ValueError('missing/stale daily history')
+    vols = []
+    for day in days[1:]:
+        ts, bar = first[day]
+        if (ts[:8] != day or not '090000' <= ts[8:] <= '163000'
+                or ts[-2:] != '00' or bar[0] != daily[day][0]):
+            raise ValueError('first minute/daily open mismatch')
+        vols.append(bar[4])
+    gap = sum(abs(daily[b][0]-daily[a][1]) for a,b in zip(days,days[1:]))/10
+    vol = sum(vols)/10
+    if gap <= 0 or vol <= 0: raise ValueError('zero historical mean')
+    return dict(day=trading_day.strftime('%Y%m%d'), last_date=days[-1], last_close=str(daily[days[-1]][1]), mean_gap=str(gap), mean_volume=str(vol), dates=days[1:])
+
+
+def fetch_history(token, trading_day):
+    cutoff = trading_day.strftime('%Y%m%d'); base = (trading_day-timedelta(days=1)).strftime('%Y%m%d')
+    daily = {}
+    for rows in pages(token,'ka20006',{'inds_cd':'201','base_dt':base},'inds_dt_pole_qry'):
+        for day,bar in daily_bars(rows,cutoff).items():
+            if day in daily and daily[day]!=bar: raise ValueError('conflicting daily bars')
+            daily[day]=bar
+        if len(daily)>=11: break
+    wanted=set(sorted(daily)[-10:]); first={}; covered=False
+    for rows in pages(token,'ka20005',{'inds_cd':'201','tic_scope':'1','base_dt':base},'inds_min_pole_qry'):
+        for r in rows:
+            ts,bar=minute_bar(r); day=ts[:8]
+            if day not in wanted or ts[8:] < '090000': continue
+            old=first.get(day)
+            if old and ts==old[0] and bar!=old[1]: raise ValueError('conflicting minute')
+            if old is None or ts<old[0]: first[day]=(ts,bar)
+        if wanted and wanted <= first.keys() and min((str(r['cntr_tm']) for r in rows),default='99999999')[:8] < min(wanted):
+            # Confirm the oldest wanted session is covered through its beginning.
+            covered=True
+            break
+    if not covered: raise ValueError('incomplete historical minute coverage')
+    return history_record(daily,first,trading_day)
+
+
+def fetch_first_minute(token, day, opening_time):
+    """Find the actual earliest regular-session bar, not a fixed opening minute.
+
+    A previous-day row proves we reached the beginning of today's data in the
+    newest-first chart. A later minute confirms the first bar is complete.
+    The live opening price is cross-checked by decide() before trading.
+    """
+    bars = {}; covered = False
+    for rows in pages(token,'ka20005',{'inds_cd':'201','tic_scope':'1','base_dt':day},'inds_min_pole_qry'):
+        for r in rows:
+            ts, bar = minute_bar(r)
+            if ts[:8] < day:
+                covered = True
+            if ts[:8] != day or ts[8:] < opening_time:
+                continue
+            if ts[-2:] != '00':
+                raise ValueError('invalid minute timestamp')
+            if ts in bars and bars[ts] != bar:
+                raise ValueError('conflicting first minute')
+            bars[ts] = bar
+        if covered:
+            break
+    if not covered or len(bars) < 2:
+        return None
+    first = min(bars)
+    return first, tuple(str(n) for n in bars[first])
+
+
+def minute_window(first_ts):
+    start = datetime.strptime(first_ts, '%Y%m%d%H%M%S') + timedelta(minutes=1)
+    return start, start + timedelta(minutes=1)
+
+
+def decide(history, first, raw_gap):
+    o,h,l,c,v=map(Decimal,first)
+    previous=Decimal(history['last_close'])
+    # 0J may use decimal index points or integer hundredths.
+    wp,wo=Decimal(raw_gap['previous']),Decimal(raw_gap['opening'])
+    if wp==previous: scale=Decimal(1)
+    elif wp*100==previous: scale=Decimal(100)
+    else: raise ValueError('live previous close mismatch')
+    if wo*scale!=o: raise ValueError('live opening mismatch')
+    ratio=(o-previous)/Decimal(history['mean_gap']); g=abs(ratio)
+    rv=v/Decimal(history['mean_volume']); low=rv<VOLUME_THRESHOLD
+    if ratio==0: target=NONE
+    elif ratio>0: target=DOWN if 1<=g<2 else UP
+    elif g<1: target=WAIT if low and c!=o else (NONE if low else DOWN)
+    elif g<2: target=UP if low else DOWN
+    else: target=DOWN
+    return dict(ratio=str(ratio), relative_volume=str(rv), opening=str(wo), first_close=str(c/scale), override=target, mean_gap=history['mean_gap'], mean_volume=history['mean_volume'])
+
+
+def touch_target(decision, price):
+    o,c,p=(Decimal(str(x)) for x in (decision['opening'],decision['first_close'],price))
+    if c<o and p>=o: return UP
+    if c>o and p<=o: return DOWN
+    return NONE
