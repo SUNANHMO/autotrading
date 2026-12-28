@@ -1,5 +1,6 @@
 
 import math
+import json
 import requests
 from kiwoom_rest import post as kiwoom_post
 from datetime import datetime
@@ -56,7 +57,32 @@ def fn_kt00011(token, data, cont_yn="N", next_key=""):
 	)
 
 	response.raise_for_status()
-	return response.json()
+	result = response.json()
+	_log_kt00011_response(data, result)
+	return result
+
+
+def _log_kt00011_response(data, result):
+	"""Diagnostic only: preserve raw permitted fields and distinguish missing values."""
+	fields = ["return_code", "return_msg", "stk_profa_rt", "profa_rt", "aplc_rt"]
+	for rate in (20, 30, 40, 50, 60, 100):
+		fields.extend((f"profa_{rate}ord_alow_amt", f"profa_{rate}ord_alowq"))
+	fields.extend(("min_ord_alow_amt", "min_ord_alowq", "entr", "repl_amt", "uncla", "ord_pos_repl", "ord_alowa"))
+	try:
+		record = {
+			"time": datetime.now().isoformat(timespec="seconds"),
+			"stk_cd": data.get("stk_cd"),
+			"uv": data.get("uv"),
+		}
+		if isinstance(result, dict):
+			record["response"] = {key: result[key] for key in fields if key in result}
+			record["missing_fields"] = [key for key in fields if key not in result]
+		else:
+			record["response_type"] = type(result).__name__
+		print("[KT00011 응답] " + json.dumps(record, ensure_ascii=False, default=str), flush=True)
+	except Exception:
+		# Diagnostics must never change order sizing or trigger an API retry.
+		pass
 
 
 def fn_kt10000(token, data, cont_yn="N", next_key="", *, not_after=None):
