@@ -5,7 +5,7 @@ from kiwoom_rest import post as kiwoom_post
 from datetime import datetime
 
 from telegram_log import log
-from a_config import (BUY_RATIO, TAKE_PROFIT_RATE, REST_HOST, STOP_LOSS_RATE,)
+from a_config import (BUY_RATIO, TAKE_PROFIT_RATE, REST_HOST, STOP_LOSS_RATE, MONITOR_END_TIME,)
 from c2_program import (get_trading_days_passed, get_day_data, parse_amount,)
 from e_state import load_state, save_state
 
@@ -14,7 +14,7 @@ from e_state import load_state, save_state
 # 키움 REST API
 # ==========================================================
 
-def _request(token, api_id, data):
+def _request(token, api_id, data, *, not_after=None):
 	url = REST_HOST + "/api/dostk/ordr"
 
 	headers = {
@@ -30,6 +30,7 @@ def _request(token, api_id, data):
 		headers=headers,
 		json=data,
 		timeout=10,
+		not_after=not_after,
 	)
 
 	response.raise_for_status()
@@ -58,8 +59,8 @@ def fn_kt00011(token, data, cont_yn="N", next_key=""):
 	return response.json()
 
 
-def fn_kt10000(token, data, cont_yn="N", next_key=""):
-	return _request(token, "kt10000", data)
+def fn_kt10000(token, data, cont_yn="N", next_key="", *, not_after=None):
+	return _request(token, "kt10000", data, not_after=not_after)
 
 
 def fn_kt10001(token, data, cont_yn="N", next_key=""):
@@ -554,7 +555,8 @@ def etf_buy(token, code, qty, buy_price):
 	}
 
 	try:
-		result = fn_kt10000(token, data)
+		deadline = datetime.combine(datetime.now().date(), datetime.strptime(MONITOR_END_TIME, "%H:%M:%S").time())
+		result = fn_kt10000(token, data, not_after=deadline)
 
 	except Exception as e:
 		log(f"★ETF_BUY_API_{type(e).__name__}")

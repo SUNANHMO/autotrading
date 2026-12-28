@@ -27,7 +27,7 @@ def pages(token, api, payload, key, *, deadline=None):
     for _ in range(20):
         if deadline is not None and datetime.now() >= deadline:
             raise TimeoutError("ETF history preparation deadline")
-        r = kiwoom_post(f'{REST_HOST}/api/dostk/chart', headers=headers, json=payload, timeout=10)
+        r = kiwoom_post(f'{REST_HOST}/api/dostk/chart', headers=headers, json=payload, timeout=10, not_after=deadline)
         r.raise_for_status()
         b = r.json()
         if str(b.get('return_code')) != '0' or str(b.get('inds_cd','201')) != '201' or not isinstance(b.get(key),list):
@@ -186,33 +186,60 @@ def fetch_history(token, trading_day, *, deadline=None):
     return record
 
 
-def fetch_first_minute(token, day, opening_time):
-    """Find the actual earliest regular-session bar, not a fixed opening minute.
-
-    A previous-day row proves we reached the beginning of today's data in the
-    newest-first chart. A later minute confirms the first bar is complete.
-    The live opening price is cross-checked by decide() before trading.
-    """
+def _opening_rows(token, day, opening_time, *, deadline=None):
+    """Prove chart coverage back to the preceding session before using bars."""
     bars = {}; covered = False
-    for rows in pages(token,'ka20005',{'inds_cd':'201','tic_scope':'1','base_dt':day},'inds_min_pole_qry'):
+    kwargs = {'deadline': deadline} if deadline is not None else {}
+    for rows in pages(token,'ka20005',{'inds_cd':'201','tic_scope':'1','base_dt':day},'inds_min_pole_qry', **kwargs):
         for r in rows:
             ts = str(r['cntr_tm']); datetime.strptime(ts,'%Y%m%d%H%M%S')
             if ts[:8] < day:
                 covered = True
             if ts[:8] != day or ts[8:] < opening_time:
                 continue
-            ts, bar = minute_bar(r)
             if ts[-2:] != '00':
                 raise ValueError('invalid minute timestamp')
-            if ts in bars and bars[ts] != bar:
-                raise ValueError('conflicting first minute')
-            bars[ts] = bar
+            if ts in bars and bars[ts] != r:
+                raise ValueError('conflicting minute')
+            bars[ts] = r
         if covered:
             break
-    if not covered or len(bars) < 2:
+    return bars if covered else {}
+
+
+def fetch_first_minute(token, day, opening_time, *, deadline=None):
+    """A later minute confirms the actual earliest bar is complete."""
+    bars = _opening_rows(token, day, opening_time, deadline=deadline)
+    if len(bars) < 2:
+        return None
+    ts, bar = minute_bar(bars[min(bars)])
+    return ts, tuple(str(n) for n in bar)
+
+
+def fetch_retest_bars(token, day, opening_time, *, deadline=None):
+    """Recover the original observation window, never a later candle.
+
+    Require a subsequent timestamp to confirm the second bar is complete;
+    a missing second minute is unknown, not a confirmed no-trade.
+    """
+    bars = _opening_rows(token, day, opening_time, deadline=deadline)
+    if len(bars) < 3:
         return None
     first = min(bars)
-    return first, tuple(str(n) for n in bars[first])
+    start, end = minute_window(first)
+    second = start.strftime('%Y%m%d%H%M%S')
+    if second not in bars or not any(ts >= end.strftime('%Y%m%d%H%M%S') for ts in bars):
+        return None
+    _, a = minute_bar(bars[first]); _, b = minute_bar(bars[second])
+    return first, tuple(map(str,a)), second, tuple(map(str,b))
+
+
+def retest_bar_target(first, second):
+    o, _, _, c, _ = map(Decimal, first)
+    _, h, l, _, _ = map(Decimal, second)
+    if c < o and h >= o: return UP
+    if c > o and l <= o: return DOWN
+    return NONE
 
 
 def minute_window(first_ts):
