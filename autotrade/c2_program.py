@@ -1,4 +1,5 @@
 import requests
+from kiwoom_rest import post as kiwoom_post
 import time
 
 from datetime import datetime, timedelta
@@ -25,7 +26,7 @@ def fn_kt00004(token, data, cont_yn='N', next_key=''):
 		'cont-yn': cont_yn,
 		'next-key': next_key,
 		'api-id': 'kt00004'}
-	response = requests.post(url, headers=headers, json=data)
+	response = kiwoom_post(url, headers=headers, json=data)
 	result = response.json()
 	return (
 		result,
@@ -41,7 +42,7 @@ def fn_kt00007(token, data, cont_yn='N', next_key=''):
 		'cont-yn': cont_yn,
 		'next-key': next_key,
 		'api-id': 'kt00007'}
-	response = requests.post(url, headers=headers, json=data)
+	response = kiwoom_post(url, headers=headers, json=data)
 	result = response.json()
 	return (
 		result,
@@ -55,7 +56,7 @@ def fn_ka10001(token, data):
 		'Content-Type': 'application/json;charset=UTF-8',
 		'authorization': f'Bearer {token}',
 		'api-id': 'ka10001'}
-	response = requests.post(url, headers=headers, json=data)
+	response = kiwoom_post(url, headers=headers, json=data)
 	result = response.json()
 	return result
 def fn_ka10007(token, data, cont_yn='N', next_key=''):
@@ -68,7 +69,7 @@ def fn_ka10007(token, data, cont_yn='N', next_key=''):
 		'cont-yn': cont_yn,
 		'next-key': next_key,
 		'api-id': 'ka10007'}
-	response = requests.post(url, headers=headers, json=data)
+	response = kiwoom_post(url, headers=headers, json=data)
 	if response.status_code != 200:
 		raise Exception(response.text)
 	result = response.json()
@@ -86,7 +87,7 @@ def fn_ka10075(token, data, cont_yn='N', next_key=''):
 		'cont-yn': cont_yn,
 		'next-key': next_key,
 		'api-id': 'ka10075'}
-	response = requests.post(url, headers=headers, json=data)
+	response = kiwoom_post(url, headers=headers, json=data)
 	result = response.json()
 	return (
 		result,
@@ -102,7 +103,7 @@ def fn_ka10086(token, data, cont_yn='N', next_key=''):
 		'cont-yn': cont_yn,
 		'next-key': next_key,
 		'api-id': 'ka10086'}
-	response = requests.post(url,headers=headers,json=data)
+	response = kiwoom_post(url,headers=headers,json=data)
 	result = response.json()
 	return (
 		result,
@@ -118,7 +119,7 @@ def fn_ka90013(token, data, cont_yn='N', next_key=''):
 		'cont-yn': cont_yn,
 		'next-key': next_key,
 		'api-id': 'ka90013'}
-	response = requests.post(url, headers=headers, json=data)
+	response = kiwoom_post(url, headers=headers, json=data)
 	result = response.json()
 	return (
 		result,
@@ -512,7 +513,11 @@ def is_trading_day(token):
 #계좌관리
 def get_account_info(token, date=None):
 	params = {"qry_tp": "1","dmst_stex_tp": "KRX"}
-	result, _, _ = fn_kt00004(token=token,data=params)
+	try:
+		result, _, _ = fn_kt00004(token=token,data=params)
+	except (requests.RequestException, ValueError) as exc:
+		print("[계좌 조회 실패]", exc)
+		return None
 	#print("계좌조회 응답:")
 	if result.get("return_code", 0) != 0:
 		print(result)

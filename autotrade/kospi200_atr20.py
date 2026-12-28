@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 import requests
+from kiwoom_rest import post as kiwoom_post
 from a_config import REST_HOST
 from kospi_ma20_filter import _positive_index
 
@@ -39,7 +40,7 @@ def fetch_atr(token, trading_day):
     headers = {'Content-Type':'application/json;charset=UTF-8','authorization':f'Bearer {token}', 'api-id':'ka20006','cont-yn':'N','next-key':''}
     rows, seen = [], set()
     for _ in range(5):
-        response = requests.post(f'{REST_HOST}/api/dostk/chart', headers=headers, json={'inds_cd':'201','base_dt':(trading_day-timedelta(days=1)).strftime('%Y%m%d')}, timeout=15)
+        response = kiwoom_post(f'{REST_HOST}/api/dostk/chart', headers=headers, json={'inds_cd':'201','base_dt':(trading_day-timedelta(days=1)).strftime('%Y%m%d')}, timeout=15)
         response.raise_for_status()
         body = response.json()
         if str(body.get('return_code')) != '0' or str(body.get('inds_cd','201')) != '201' or not isinstance(body.get('inds_dt_pole_qry'),list):

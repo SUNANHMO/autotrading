@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import requests
+from kiwoom_rest import post as kiwoom_post
 from a_config import REST_HOST
 from telegram_log import log
 
@@ -35,7 +36,7 @@ def _fetch_previous_closes(token, trading_day, index_code="001", count=20):
     closes = {}
     seen_keys = set()
     for _ in range(5):
-        response = requests.post(
+        response = kiwoom_post(
             f"{REST_HOST}/api/dostk/chart",
             headers=headers,
             json={"inds_cd": index_code, "base_dt": base_dt},

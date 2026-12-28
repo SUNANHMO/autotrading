@@ -1,5 +1,6 @@
 import time
 import requests
+from kiwoom_rest import post as kiwoom_post
 
 from a_config import APP_KEY, SECRET_KEY
 from a_config import REST_HOST
@@ -15,7 +16,7 @@ def get_token():
 		"secretkey": SECRET_KEY}
 	while True:
 		try:
-			response = requests.post(url, headers=headers, json=params, timeout=5)
+			response = kiwoom_post(url, headers=headers, json=params, timeout=5)
 			result = response.json()
 			token = result.get("token")
 			if token:

@@ -1,6 +1,7 @@
 import asyncio
 import time
 import requests
+from kiwoom_rest import post as kiwoom_post
 import json
 
 from kospi_ma20_filter import refresh_kospi_ma20_gate, read_kospi_ma20_gate
@@ -208,7 +209,7 @@ def check_program_history(token, stock_code="005930", *, persist_live=True):
 
 	try:
 		for page in range(1, max_pages + 1):
-			response = requests.post(
+			response = kiwoom_post(
 				url, headers=headers, json=params, timeout=15,
 			)
 			response.raise_for_status()
@@ -344,6 +345,7 @@ async def main():
     executed = {
         "morning_check": False,
         "token": False,
+        "token_refreshed": False,
         "search": False,
         "nxt_tp": False,
         "krx_tp": False,
@@ -357,7 +359,7 @@ async def main():
         "websocket_started": False,
     }
 
-    ACCOUNT_RETRY_INTERVAL = 5
+    ACCOUNT_RETRY_INTERVAL = 30
 
     last_account_retry = {
         "token": 0.0,
@@ -393,7 +395,7 @@ async def main():
                 continue
 
             if token is None:
-                token = get_token()
+                token = await asyncio.to_thread(get_token)
 
             if (
                 token
@@ -406,7 +408,7 @@ async def main():
                 executed["websocket_started"] = True
                 print("BACKGROUND WEBSOCKET START REQUESTED")
 
-            if token and TOKEN_TIME <= current < MONITOR_END_TIME:
+            if token and relative_time(TOKEN_TIME, 60) <= current < MONITOR_END_TIME:
                 etf_live.prepare_history(token, now)
 
             # ETF gap/volume entry is independent of Samsung program history.
@@ -441,16 +443,18 @@ async def main():
                 TOKEN_TIME <= current < SEARCH_TIME
                 and not executed["token"]
             ):
-                token = get_token()
+                if not executed["token_refreshed"]:
+                    token = await asyncio.to_thread(get_token)
+                    if token:
+                        executed["token_refreshed"] = True
+                        if websocket is not None:
+                            websocket.token = token
+                            await websocket.disconnect()
 
                 if not token:
                     log("★TOKEN")
 
                 else:
-                    if websocket is not None:
-                        websocket.token = token
-                        await websocket.disconnect()
-
                     retry_now = time.monotonic()
 
                     if (
@@ -459,7 +463,7 @@ async def main():
                     ):
                         last_account_retry["token"] = retry_now
 
-                        summary = get_account_summary(token)
+                        summary = await asyncio.to_thread(get_account_summary, token)
 
                         if summary.get("cash") is None:
                             log("★ACCOUNT")
@@ -500,7 +504,7 @@ async def main():
                     ):
                         last_account_retry["search"] = retry_now
 
-                        summary = get_account_summary(token)
+                        summary = await asyncio.to_thread(get_account_summary, token)
 
                         if summary.get("cash") is None:
                             log("★ACCOUNT_SEARCH")
@@ -525,10 +529,16 @@ async def main():
                                 log("SKIP_SEARCH_HOLDING")
 
                             else:
+                                # Fail closed if today's selection is interrupted by REST limits.
+                                # Preserve the separate pending-order/holding fields.
+                                if not state.get("buy_order_no"):
+                                    state["candidate_code"] = None
+                                    state["candidate_name"] = None
+                                    save_state(state)
                                 codes = await websocket.search_condition()
                                 ma20_pass = (not LEAD_KOSPI_MA20_ENABLED or read_kospi_ma20_gate(now.date()))
-                                candidate, candidate_codes = get_buy_code(
-                                    token, codes, return_details=True, notify=ma20_pass,
+                                candidate, candidate_codes = await asyncio.to_thread(
+                                    get_buy_code, token, codes, return_details=True, notify=ma20_pass,
                                 )
                                 try:
                                     save_candidate_history(
@@ -635,7 +645,7 @@ async def main():
 
                 else:
                     state = load_state()
-                    summary = get_account_summary(token)
+                    summary = await asyncio.to_thread(get_account_summary, token)
 
                     if summary.get("cash") is None:
                         log("★ACCOUNT_BUY")
@@ -688,7 +698,7 @@ async def main():
             ):
                 executed["afternoon_check"] = True
 
-                new_token = get_token()
+                new_token = await asyncio.to_thread(get_token)
 
                 if new_token:
                     token = new_token
@@ -761,7 +771,7 @@ async def main():
                 else:
                     await asyncio.sleep(2)
 
-                    summary = get_account_summary(token)
+                    summary = await asyncio.to_thread(get_account_summary, token)
 
                     if summary.get("cash") is None:
                         log("★ACCOUNT")

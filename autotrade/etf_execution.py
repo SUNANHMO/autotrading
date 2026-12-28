@@ -89,8 +89,10 @@ def reconcile_etf(token, websocket, target, *, lead_priority=False, closing=Fals
             log(f"{datetime.now():%H:%M:%S} / {'U' if code == '069500' else 'D'}_STOP_{price:,}")
     stopped = state.get("strategy_version") not in (2, VERSION) and state.get("stop_day") == day
     closing = closing or stopped
+    if qty is None:
+        return "WAIT_ACCOUNT"
     orders = get_etf_unfilled_orders(token)
-    if qty is None or orders is None:
+    if orders is None:
         return "WAIT_ACCOUNT"
     if not closing and (qty == "LEAD_HOLDING" or (state.get("strategy_version") in (2, VERSION) and load_lead_state().get("buy_order_no"))):
         # 주도주 보유를 확인한 경우, 이후 전량 매도 시 ETF 재진입을 허용한다.

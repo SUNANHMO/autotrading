@@ -7,7 +7,8 @@ from etf_execution import reconcile_etf
 from etf_state import load_state, save_state
 from telegram_log import log
 from etf_fill_notice import flush
-from etf_gap_volume import (VERSION, WAIT, NONE, decide, touch_target, fetch_history, fetch_first_minute, minute_window)
+from etf_gap_volume import (VERSION, WAIT, NONE, decide, touch_target, fetch_history, fetch_first_minute, minute_window, load_cached_history)
+from kiwoom_rest import cooldown_remaining
 from a_config import shift_time
 from datetime import datetime
 
@@ -28,21 +29,47 @@ class EtfLiveScheduler:
         self.last_order_check = self.last_close_check = 0.0
         self.last_logged_status = None
         self.gap_wait_warned = False
+        self.history_failures = 0
+        self.cache_checked = False
+        self.history_warned = False
+        self.next_order_check = 0.0
+        self.last_notice_flush = 0.0
+        self.next_close_check = 0.0
+        self.lead_exit_seen = None
 
     def prepare_history(self, token, now):
         day = now.strftime('%Y%m%d')
+        deadline = datetime.strptime(day + shift_time('08:55:00',compact=True), '%Y%m%d%H%M%S')
+        if not self.cache_checked:
+            self.cache_checked = True
+            self.history = load_cached_history(now.date())
+            if self.history:
+                print('[ETF history cache hit]', self.history)
         if self.history_task is not None and self.history_task.done():
             try:
                 record = self.history_task.result()
                 if record['day'] == day:
                     self.history = record
+                    self.history_failures = 0
                     print('[ETF 평균갭/거래량10]', record)
             except Exception as exc:
+                self.history_failures += 1
                 print('[ETF history failure]', type(exc).__name__, str(exc))
             self.history_task = None
-        if self.history is None and self.history_task is None and time.monotonic()-self.history_attempt >= 60:
             self.history_attempt = time.monotonic()
-            self.history_task = asyncio.create_task(asyncio.to_thread(fetch_history, token, now.date()))
+        if self.history is not None:
+            return
+        if now >= deadline:
+            if not self.history_warned:
+                self.history_warned = True
+                print('[ETF history unavailable] 장전 준비 실패; 신규 진입 차단')
+                asyncio.create_task(asyncio.to_thread(log,'★ETF_HISTORY_NOT_READY'))
+            return
+        # Failed history retries: 60, 120, 240, 480, max 600 seconds.
+        delay = min(600, 60 * 2 ** min(max(0,self.history_failures-1),4))
+        if self.history_task is None and cooldown_remaining() <= 0 and time.monotonic()-self.history_attempt >= delay:
+            self.history_attempt = time.monotonic()
+            self.history_task = asyncio.create_task(asyncio.to_thread(fetch_history, token, now.date(), deadline=deadline))
 
     def initialize(self, now):
         from etf_state import default_state
@@ -64,8 +91,8 @@ class EtfLiveScheduler:
             self.first_task = None
         # Avoid hammering REST all day on a holiday or prolonged opening delay.
         scheduled = datetime.strptime(day + shift_time('09:00:00',compact=True), '%Y%m%d%H%M%S')
-        interval = 1 if (now-scheduled).total_seconds() < 300 else 5
-        if self.first is None and self.first_task is None and time.monotonic()-self.first_attempt >= interval:
+        interval = 2 if (now-scheduled).total_seconds() < 300 else 10
+        if self.first is None and self.first_task is None and cooldown_remaining() <= 0 and time.monotonic()-self.first_attempt >= interval:
             self.first_attempt = time.monotonic()
             self.first_task = asyncio.create_task(asyncio.to_thread(fetch_first_minute,token,day,shift_time('09:00:00',compact=True)))
 
@@ -81,6 +108,7 @@ class EtfLiveScheduler:
         if target == NONE:
             asyncio.create_task(asyncio.to_thread(log,f'{now:%H:%M:%S} / ETF_NO_TRADE'))
         self.last_order_check = 0.0
+        self.next_order_check = 0.0
 
     @staticmethod
     def _execution_target(state):
@@ -111,6 +139,16 @@ class EtfLiveScheduler:
                 # No index opening event yet (holiday, opening delay, disconnected).
                 if not raw:
                     return
+                if not (self.history and self.history['day']==day):
+                    state['gap_decision']={'ratio':'0','reason':'history unavailable before entry window'}
+                    self._finalize(state,NONE,websocket,now)
+                    return
+                # A delayed opening still needs one completed actual minute.
+                observed = getattr(websocket,'kospi200_first_tick',{}).get(day)
+                if observed and len(observed) >= 4:
+                    earliest_start, _ = minute_window(day + observed[:4] + '00')
+                    if now < earliest_start:
+                        return
                 self._poll_first(token,day,now)
                 if not self.first:
                     return
@@ -172,17 +210,36 @@ class EtfLiveScheduler:
         # Valid signals stay fixed even if the ETF opens late or a lead stock
         # must be liquidated first. Only signal formation is window-limited.
         # 주문 진행 상태는 수급 이벤트가 없어도 계좌/미체결 조회로 갱신한다.
-        if time.monotonic() - self.last_order_check < 2.0:
-            return
-        self.last_order_check = time.monotonic()
+        stamp = time.monotonic()
         state = load_state()
         target = self._execution_target(state)
+        lead_exit = state.get('lead_sell_completed_date')
+        if self.last_logged_status == 'LEAD_PRIORITY' and lead_exit == day and lead_exit != self.lead_exit_seen:
+            self.next_order_check = 0.0
+        self.lead_exit_seen = lead_exit
+        idle = (self.last_logged_status in ('NO_SIGNAL','ALIGNED','BUY_COMPLETED','ENTRY_ALREADY_ATTEMPTED')
+                or (target == NONE and self.last_logged_status == 'LEAD_PRIORITY'
+                    and not state.get('active_stage') and not state.get('cancel_requested')))
+        waiting = stamp < self.next_order_check and self.last_order_check != 0
+        if idle or waiting or cooldown_remaining() > 0:
+            # Fill notifications do not require Kiwoom REST. Do not delay a new order.
+            if stamp-self.last_notice_flush >= 2:
+                self.last_notice_flush = stamp
+                await asyncio.to_thread(flush)
+            return
+        self.last_order_check = stamp
         if state.get("active_stage") and state.get("active_target") != target:
             print("[ETF] 기존 주문 계획과 최초 방향 불일치: 장중 주문 보류")
             return
         try:
             status = await asyncio.to_thread(reconcile_etf, token, websocket, target)
             state = load_state()
+            # Poll only when useful; give pending orders and blocked accounts room.
+            interval = {'WAIT_ACCOUNT':30, 'WAIT_FILL':15, 'WAIT_BUY_CONFIRMATION':15,
+                        'WAIT_BUY_POWER':30, 'LEAD_PRIORITY':5, 'WAIT_LEAD_HOLDING':5,
+                        'WAIT_LIVE_QUOTE':5, 'BUY_SUBMITTED':5, 'BUY_FAILED':15}.get(status, 5)
+            self.next_order_check = time.monotonic() + interval
+            self.last_notice_flush = time.monotonic()
             await asyncio.to_thread(flush)
             if status != self.last_logged_status:
                 print(f"[ETF 주문 상태] {status}")
@@ -192,18 +249,27 @@ class EtfLiveScheduler:
         except json.JSONDecodeError as exc:
             # 응답 파싱 실패 시 이번 조회를 중단하고 다음 주기에 계좌/미체결을 재확인한다.
             # 일시적인 JSON 오류는 콘솔에만 기록한다.
+            self.next_order_check = time.monotonic() + 30
             print(f"[ETF 주문 처리 JSON 오류 / 재조회 대기] {exc}")
         except Exception as exc:
+            self.next_order_check = time.monotonic() + 30
             print(f"[ETF 주문 처리 오류] {exc}")
             log(f"★ETF_RECONCILE_{type(exc).__name__}")
 
     async def close(self, token, websocket):
-        if time.monotonic() - self.last_close_check < 2.0:
+        stamp = time.monotonic()
+        if stamp < self.next_close_check or cooldown_remaining() > 0:
+            if stamp-self.last_notice_flush >= 2:
+                self.last_notice_flush = stamp
+                await asyncio.to_thread(flush)
             return
-        self.last_close_check = time.monotonic()
+        self.last_close_check = stamp
+        self.next_close_check = stamp + 5
         try:
             status = await asyncio.to_thread(reconcile_etf, token, websocket, "NONE", closing=True)
+            self.last_notice_flush = time.monotonic()
             await asyncio.to_thread(flush)
+            self.next_close_check = time.monotonic() + (15 if status in ('WAIT_ACCOUNT','WAIT_CLOSING_FILL') else 30 if status=='CLOSING_FLAT' else 3)
             if status != self.last_logged_status:
                 print(f"[ETF 15:20 청산] {status}")
                 self.last_logged_status = status

@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import requests
+from kiwoom_rest import post as kiwoom_post
 
 FIELDS = ('dfrt_trde_netprps', 'ndiffpro_trde_netprps', 'all_netprps')
 
@@ -23,7 +24,7 @@ def archive_market_program(session, host, token, root, max_pages=2000):
         for attempt in range(4):
             time.sleep(0.5 if attempt == 0 else 2 ** attempt)
             try:
-                response = session.post(host.rstrip('/') + '/api/dostk/mrkcond', headers=headers, json=payload, timeout=20)
+                response = kiwoom_post(host.rstrip('/') + '/api/dostk/mrkcond', session=session, headers=headers, json=payload, timeout=20)
                 response.raise_for_status()
                 body = response.json()
                 if str(body.get('return_code')) != '0' or not isinstance(body.get('prm_trde_trnsn'), list):

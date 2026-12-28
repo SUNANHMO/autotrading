@@ -1,6 +1,7 @@
 
 import math
 import requests
+from kiwoom_rest import post as kiwoom_post
 from datetime import datetime
 
 from telegram_log import log
@@ -24,7 +25,7 @@ def _request(token, api_id, data):
 		"api-id": api_id,
 	}
 
-	response = requests.post(
+	response = kiwoom_post(
 		url,
 		headers=headers,
 		json=data,
@@ -46,7 +47,7 @@ def fn_kt00011(token, data, cont_yn="N", next_key=""):
 		"api-id": "kt00011",
 	}
 
-	response = requests.post(
+	response = kiwoom_post(
 		url,
 		headers=headers,
 		json=data,

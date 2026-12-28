@@ -1,3 +1,4 @@
+import asyncio
 from d_account import get_account_summary
 from e_state import load_state
 from telegram_log import log
@@ -8,7 +9,7 @@ async def process_check(token, websocket, check_type):
 	# 1. REST API 확인
 	if check_type != "morning":
 		try:
-			summary = get_account_summary(token)
+			summary = await asyncio.to_thread(get_account_summary, token)
 			if summary["account"] is not None:
 				result.append("REST")
 			else:
