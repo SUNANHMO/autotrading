@@ -1,6 +1,8 @@
 
 import math
 import json
+import re
+import threading
 import requests
 from kiwoom_rest import post as kiwoom_post
 from datetime import datetime
@@ -83,6 +85,71 @@ def _log_kt00011_response(data, result):
 	except Exception:
 		# Diagnostics must never change order sizing or trigger an API retry.
 		pass
+
+
+
+# Read-only diagnostics, once per process. Never use these values to size orders.
+_account_diag_lock = threading.Lock()
+_account_diag_attempted = False
+
+
+def _mask_account(value):
+    digits = re.sub(r"[^0-9]", "", str(value or ""))
+    return "*" * (len(digits) - 4) + digits[-4:] if len(digits) >= 8 else "(unavailable)"
+
+
+def _diagnose_zero_buy_power(token):
+    global _account_diag_attempted
+    with _account_diag_lock:
+        if _account_diag_attempted:
+            return
+        _account_diag_attempted = True
+    requests_to_check = (
+        ("ka00001", {}, ("acctNo", "acct_no")),
+        ("kt00001", {"qry_tp": "2"}, (
+            "entr", "ord_alow_amt", "pymn_alow_amt", "20stk_ord_alow_amt",
+            "30stk_ord_alow_amt", "40stk_ord_alow_amt", "50stk_ord_alow_amt",
+            "60stk_ord_alow_amt", "100stk_ord_alow_amt", "d1_entra", "d2_entra",
+            "ch_uncla", "profa_ch", "repl_amt",
+        )),
+    )
+    for api_id, payload, fields in requests_to_check:
+        record = {"time": datetime.now().isoformat(timespec="seconds"),
+                  "host": REST_HOST, "request": payload}
+        try:
+            response = kiwoom_post(
+                REST_HOST + "/api/dostk/acnt",
+                headers={"Content-Type": "application/json;charset=UTF-8",
+                         "authorization": f"Bearer {token}", "cont-yn": "N",
+                         "next-key": "", "api-id": api_id},
+                json=payload, timeout=10,
+            )
+            record["http_status"] = response.status_code
+            response.raise_for_status()
+            result = response.json()
+            if not isinstance(result, dict):
+                record["response_type"] = type(result).__name__
+            else:
+                record["response"] = {}
+                if "return_code" in result:
+                    record["response"]["return_code"] = result["return_code"]
+                if "return_msg" in result:
+                    msg = str(result["return_msg"]).replace(token, "[REDACTED]") if token else str(result["return_msg"])
+                    record["response"]["return_msg"] = re.sub(r"(?<!\d)\d(?:[ -]?\d){7,}(?!\d)", "[REDACTED]", msg)
+                for key in fields:
+                    if key in result:
+                        record["response"][key] = _mask_account(result[key]) if api_id == "ka00001" else result[key]
+                record["missing_fields"] = [key for key in fields if key not in result]
+        except Exception as exc:
+            # Do not print raw exception bodies, tokens or account identifiers.
+            record["error"] = type(exc).__name__
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status is not None:
+                record["http_status"] = status
+        try:
+            print(f"[{api_id.upper()} 응답] " + json.dumps(record, ensure_ascii=False, default=str), flush=True)
+        except Exception:
+            pass
 
 
 def fn_kt10000(token, data, cont_yn="N", next_key="", *, not_after=None):
@@ -541,6 +608,8 @@ def get_etf_buy_qty(token, code, best_bid):
 
 		if amount <= 0:
 			log("★ETF_BUY_AMOUNT_ZERO")
+			if amount == 0 and str(result.get("return_code")) == "0":
+				_diagnose_zero_buy_power(token)
 			return 0
 
 		qty = amount // best_bid
