@@ -6,6 +6,7 @@ import time
 from etf_execution import reconcile_etf
 from etf_state import load_state, save_state
 from telegram_log import log
+from ops_log import allow, clear
 from etf_fill_notice import flush
 from etf_gap_volume import (VERSION, WAIT, NONE, decide, touch_target, fetch_history, fetch_first_minute, minute_window, load_cached_history, fetch_retest_bars, retest_bar_target)
 from kiwoom_rest import cooldown_remaining
@@ -119,8 +120,11 @@ class EtfLiveScheduler:
 
     def _poll_first(self, token, day, now):
         if self.first_task is not None and self.first_task.done():
-            try: self.first = self.first_task.result()
-            except Exception as exc: print('[ETF first minute failure]', type(exc).__name__, str(exc))
+            try:
+                self.first = self.first_task.result()
+                if self.first is not None: clear('first_minute_error')
+            except Exception as exc:
+                if allow('first_minute_error'): print('[ETF first minute failure]', type(exc).__name__, str(exc))
             self.first_task = None
             self.first_attempt = time.monotonic()
         # Avoid hammering REST all day on a holiday or prolonged opening delay.
@@ -133,8 +137,11 @@ class EtfLiveScheduler:
 
     def _poll_retest(self, token, day, now):
         if self.retest_task is not None and self.retest_task.done():
-            try: self.retest = self.retest_task.result()
-            except Exception as exc: print('[ETF retest recovery failure]', type(exc).__name__, str(exc))
+            try:
+                self.retest = self.retest_task.result()
+                if self.retest is not None: clear('retest_error')
+            except Exception as exc:
+                if allow('retest_error'): print('[ETF retest recovery failure]', type(exc).__name__, str(exc))
             self.retest_task = None
             self.retest_attempt = time.monotonic()
         if self.retest is None and self.retest_task is None and cooldown_remaining() <= 0 and time.monotonic()-self.retest_attempt >= 10:
@@ -319,8 +326,6 @@ class EtfLiveScheduler:
             if status != self.last_logged_status:
                 print(f"[ETF 주문 상태] {status}")
                 self.last_logged_status = status
-            if status in ("BUY_SUBMITTED", "SELL_SUBMITTED", "BUY_FAILED", "SELL_FAILED"):
-                print(f"ETF_{status}")
         except json.JSONDecodeError as exc:
             # 응답 파싱 실패 시 이번 조회를 중단하고 다음 주기에 계좌/미체결을 재확인한다.
             # 일시적인 JSON 오류는 콘솔에만 기록한다.
@@ -352,8 +357,6 @@ class EtfLiveScheduler:
             if status != self.last_logged_status:
                 print(f"[ETF 15:20 청산] {status}")
                 self.last_logged_status = status
-            if status in ("CLOSING_SELL_SUBMITTED", "CLOSING_SELL_FAILED", "CANCEL_REQUESTED"):
-                print(f"ETF_{status}")
         except Exception as exc:
             print(f"[ETF 청산 처리 오류] {exc}")
             log(f"★ETF_CLOSING_{type(exc).__name__}")

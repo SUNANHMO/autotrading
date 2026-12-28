@@ -13,6 +13,8 @@ from datetime import datetime, date
 from telegram_log import log
 from a_config import (
 	TOKEN_TIME,
+	REST_HOST,
+	IS_MOCK,
 	LEAD_TRADING_ENABLED,
 	LEAD_KOSPI_MA20_ENABLED,
 	NXT_TAKE_PROFIT_TIME,
@@ -182,7 +184,7 @@ def check_program_history(token, stock_code="005930", *, persist_live=True):
 	import tempfile
 	from c2_program import parse_amount
 
-	url = "https://api.kiwoom.com/api/dostk/mrkcond"
+	url = REST_HOST + "/api/dostk/mrkcond"
 	headers = {
 		"Content-Type": "application/json;charset=UTF-8",
 		"authorization": f"Bearer {token}",
@@ -335,6 +337,9 @@ def check_program_history(token, stock_code="005930", *, persist_live=True):
 		return None
 
 async def main():
+    from trade_state_paths import require_migration
+    require_migration()
+    print(f"[운영 모드] {'모의투자' if IS_MOCK else '실전투자'} / {REST_HOST}", flush=True)
     token = None
     websocket = None
 

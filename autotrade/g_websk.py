@@ -7,6 +7,7 @@ import websockets
 
 from datetime import datetime
 from telegram_log import log
+from ops_log import order_event, DEBUG_LOG
 from b_auth import get_token
 from e_state import load_state, save_state, clear_state
 from etf_state import (load_state as load_etf_state, save_state as save_etf_state,)
@@ -317,7 +318,8 @@ class WebSocketClient:
 					]
 
 				elif trnm == "REG":
-					print("REG:", response)
+					if DEBUG_LOG or response.get("return_code") != 0:
+						print("REG:", response)
 
 		except websockets.ConnectionClosed as e:
 			print("WebSocket connection closed:", e)
@@ -741,7 +743,7 @@ class WebSocketClient:
 			"fill_qty": fill_qty,
 		})
 
-		print("ORDER REAL:", values)
+		order_event(values)
 
 		# ETF 주문/체결은 etf_execution에서 계좌·미체결 재조회로 확인한다.
 		# 주도주 체결 처리로 ETF 이벤트가 흘러가지 않도록 분리한다.
@@ -749,13 +751,16 @@ class WebSocketClient:
 		if etf_code in ETF_CODES:
 			if status == "체결" and values.get("902") not in (None, ""):
 				from etf_fill_notice import record
+				# 910/911 are cumulative on observed mock events; 914/915 are individual fills.
+				unit_price = self._to_int(values.get("914"))
+				unit_qty = self._to_int(values.get("915"))
 				if str(values.get("905") or "").strip() == "+매수" and fill_no and fill_price > 0 and fill_qty > 0:
 					key = (datetime.now().strftime("%Y%m%d"), etf_code)
 					fills = self.etf_buy_fills.setdefault(key, {})
 					fills[(str(order_no), str(fill_no))] = (fill_price, fill_qty)
 					self.etf_stop_basis[key] = sum(p*q for p,q in fills.values()) / sum(q for p,q in fills.values())
 				try:
-					record(etf_code, order_no, fill_no, fill_price, fill_qty, remain_qty, values.get("908"))
+					record(etf_code, order_no, fill_no, unit_price, unit_qty, remain_qty, values.get("908"))
 				except Exception as exc:
 					print("[ETF 체결 기록 오류]", exc)
 			return

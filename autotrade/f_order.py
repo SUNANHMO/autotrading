@@ -8,6 +8,7 @@ from kiwoom_rest import post as kiwoom_post
 from datetime import datetime
 
 from telegram_log import log
+from ops_log import allow, clear, DEBUG_LOG
 from a_config import (BUY_RATIO, TAKE_PROFIT_RATE, REST_HOST, STOP_LOSS_RATE, MONITOR_END_TIME,)
 from c2_program import (get_trading_days_passed, get_day_data, parse_amount,)
 from e_state import load_state, save_state
@@ -60,8 +61,22 @@ def fn_kt00011(token, data, cont_yn="N", next_key=""):
 
 	response.raise_for_status()
 	result = response.json()
-	_log_kt00011_response(data, result)
+	if DEBUG_LOG or _buy_power_diagnostic_needed(data, result):
+		if DEBUG_LOG or allow(("kt00011", data.get("stk_cd"))):
+			_log_kt00011_response(data, result)
+	else:
+		clear(("kt00011", data.get("stk_cd")))
 	return result
+
+
+def _buy_power_diagnostic_needed(data, result):
+	try:
+		rate = 20 if data.get("stk_cd") in ("069500", "114800") else 40
+		amount = int(str(result.get(f"profa_{rate}ord_alow_amt")).replace(",", ""))
+		price = int(str(data.get("uv") or "0"))
+		return str(result.get("return_code")) != "0" or amount <= 0 or (price > 0 and amount < price)
+	except (AttributeError, TypeError, ValueError):
+		return True
 
 
 def _log_kt00011_response(data, result):
@@ -139,7 +154,7 @@ def _diagnose_zero_buy_power(token):
                 for key in fields:
                     if key in result:
                         record["response"][key] = _mask_account(result[key]) if api_id == "ka00001" else result[key]
-                record["missing_fields"] = [key for key in fields if key not in result]
+                record["missing_fields"] = ([] if any(key in result for key in fields) else list(fields)) if api_id == "ka00001" else [key for key in fields if key not in result]
         except Exception as exc:
             # Do not print raw exception bodies, tokens or account identifiers.
             record["error"] = type(exc).__name__
@@ -607,11 +622,13 @@ def get_etf_buy_qty(token, code, best_bid):
 		)
 
 		if amount <= 0:
-			log("★ETF_BUY_AMOUNT_ZERO")
+			if allow(("etf_zero", code)):
+				log("★ETF_BUY_AMOUNT_ZERO")
 			if amount == 0 and str(result.get("return_code")) == "0":
 				_diagnose_zero_buy_power(token)
 			return 0
 
+		clear(("etf_zero", code))
 		qty = amount // best_bid
 
 		print(

@@ -5,7 +5,8 @@ import threading
 from datetime import datetime
 from telegram_log import send_message
 
-DB = os.path.join(os.path.dirname(__file__), 'etf_fill_notice.sqlite3')
+from trade_state_paths import scoped_path
+DB = str(scoped_path("etf_fill_notice.sqlite3"))
 _lock = threading.RLock()
 
 def _db():

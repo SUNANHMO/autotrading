@@ -1,6 +1,9 @@
 # 키움 REST API 설정
 IS_MOCK = True  # 모의투자 : True / 실전투자 : False
 
+DEBUG_LOG = False  # 상세 진단 콘솔 출력
+ORDER_LOG_BACKUPS = 7
+
 if IS_MOCK:
 	REST_HOST = "https://mockapi.kiwoom.com" # 모의투자
 	WS_URL = "wss://mockapi.kiwoom.com:10000/api/dostk/websocket"
