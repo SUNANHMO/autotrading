@@ -13,7 +13,7 @@ from e_state import load_state, save_state, clear_state
 from etf_state import (load_state as load_etf_state, save_state as save_etf_state,)
 from a_config import WS_URL, STOP_LOSS_RATE
 from gap_filter import opening_gap
-from a_config import shift_time
+import market_clock
 from decimal import Decimal, InvalidOperation
 from collections import deque
 
@@ -238,6 +238,11 @@ class WebSocketClient:
 			"data": [{"item": ["201"], "type": ["0J"]}]})
 		print("REGISTER KOSPI200: 201 / 0J")
 
+	async def register_market_clock(self):
+		await self.send({"trnm":"REG", "grp_no":"5", "refresh":"1",
+			"data":[{"item":[""],"type":["0s"]}]})
+		print("REGISTER MARKET CLOCK: 0s")
+
 	async def receive(self):
 		try:
 			while self.running:
@@ -265,6 +270,7 @@ class WebSocketClient:
 						await self.register_prices(codes)
 						await self.register_program_flow()
 						await self.register_kospi200()
+						await self.register_market_clock()
 
 					elif response.get("return_code") in (805004, 8005):
 						print("Token expired -> Issuing new token")
@@ -377,11 +383,14 @@ class WebSocketClient:
 				else None
 			)
 
-			if real_type == "0J" and code == "201":
+			if str(real_type).lower() == "0s":
+				market_clock.CLOCK.ingest(values, datetime.now())
+			elif real_type == "0J" and code == "201":
 				tm = str(values.get("20") or "")
 				day = datetime.now().strftime("%Y%m%d")
 				clock = datetime.now().strftime("%H%M%S")
-				if len(tm) == 6 and tm.isdigit() and shift_time("09:00:00", compact=True) <= tm <= clock:
+				opened = market_clock.session(datetime.now()).opened
+				if opened and len(tm) == 6 and tm.isdigit() and opened.strftime("%H%M%S") <= tm <= clock:
 					gap = opening_gap(values)
 					if gap is not None and day not in self.kospi200_gap:
 						self.kospi200_gap[day] = gap

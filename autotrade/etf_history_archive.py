@@ -7,7 +7,7 @@ from pathlib import Path
 from a_config import KRX_TAKE_PROFIT_TIME, CANCEL_TAKE_PROFIT_TIME
 
 
-def archive_program_history(rows, *, trading_date=None, directory=None):
+def archive_program_history(rows, *, trading_date=None, directory=None, end_time=None):
     """검증된 API 조회 행을 tm/순매수만 보관. 기존의 더 완전한 파일은 보호."""
     if not rows:
         raise ValueError("저장할 수급 이력이 없습니다")
@@ -18,6 +18,7 @@ def archive_program_history(rows, *, trading_date=None, directory=None):
         raise ValueError("주말 날짜로 수급 이력을 저장할 수 없습니다")
     directory = Path(directory) if directory is not None else Path(__file__).resolve().parent
     output = directory / f"program_history_{day}.json"
+    end_time = end_time or CANCEL_TAKE_PROFIT_TIME.replace(":", "")
     simplified = []
     seen = {}
     for row in rows:
@@ -25,7 +26,7 @@ def archive_program_history(rows, *, trading_date=None, directory=None):
         if len(tm) != 6 or not tm.isdigit():
             raise ValueError(f"시간 형식 오류: {tm}")
         datetime.strptime(tm, "%H%M%S")
-        if not (KRX_TAKE_PROFIT_TIME.replace(":", "") <= tm <= CANCEL_TAKE_PROFIT_TIME.replace(":", "")):
+        if not (KRX_TAKE_PROFIT_TIME.replace(":", "") <= tm <= end_time):
             continue
         # 검증된 원본 값의 단위(백만원)를 유지한다.
         raw = str(row["prm_netprps_amt"]).replace(",", "").replace("--", "-")
@@ -37,7 +38,7 @@ def archive_program_history(rows, *, trading_date=None, directory=None):
         for tm, net in sorted(seen.items())
     ]
     if not simplified:
-        raise ValueError(f"{KRX_TAKE_PROFIT_TIME}~{CANCEL_TAKE_PROFIT_TIME} 범위의 수급 기록이 없습니다")
+        raise ValueError(f"{KRX_TAKE_PROFIT_TIME}~{end_time} 범위의 수급 기록이 없습니다")
     # 기존 날짜 파일이 더 늦은 시각 또는 더 많은 기록을 담으면 덮어쓰지 않는다.
     if output.exists():
         with output.open(encoding="utf-8") as f:

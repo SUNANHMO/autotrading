@@ -33,7 +33,7 @@ def _limited(response):
     return str(body.get('return_code')) == '5' and ('1700' in msg or '허용된' in msg or '요청 개수' in msg)
 
 
-def post(url, *, session=None, not_after=None, **kwargs):
+def post(url, *, session=None, not_after=None, permit=None, **kwargs):
     global _last_start, _blocked_until, _last_limit, _limit_count
     kwargs.setdefault('timeout', 10)
     # Serialize actual network calls across scheduler and worker threads.
@@ -47,6 +47,8 @@ def post(url, *, session=None, not_after=None, **kwargs):
             time.sleep(delay)
         if not_after is not None and datetime.now() >= not_after:
             raise TimeoutError("REST request deadline passed before transmission")
+        if permit is not None and not permit():
+            raise TimeoutError("REST request market phase changed before transmission")
         _last_start = time.monotonic()
         sender = requests if session is None else session
         response = sender.post(url, **kwargs)

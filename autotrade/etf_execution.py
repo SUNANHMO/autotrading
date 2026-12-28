@@ -14,7 +14,7 @@ from etf_state import load_state, save_state
 from e_state import load_state as load_lead_state
 from etf_fill_notice import track
 from etf_gap_volume import VERSION
-from a_config import MONITOR_END_TIME
+import market_clock
 
 def _track_notice(code, number, kind, qty):
     try:
@@ -79,7 +79,7 @@ def reconcile_etf(token, websocket, target, *, lead_priority=False, closing=Fals
         return "INVALID_TARGET"
     state = load_state()
     day = datetime.now().strftime("%Y%m%d")
-    if not closing and target in CODES and (state.get("closing_started") or datetime.now().strftime("%H:%M:%S") >= MONITOR_END_TIME):
+    if not closing and target in CODES and (state.get("closing_started") or not market_clock.entry_allowed()):
         return "ENTRY_WINDOW_CLOSED"
     qty = _account_qty(token, closing=closing, websocket=websocket)
     if websocket is not None and state.get("strategy_version") not in (2, VERSION) and state.get("stop_day") != day:
@@ -236,7 +236,7 @@ def reconcile_etf(token, websocket, target, *, lead_priority=False, closing=Fals
     buy_qty = get_etf_buy_qty(token, desired, buy_price)
     if buy_qty <= 0:
         return "WAIT_BUY_POWER"
-    if datetime.now().strftime("%H:%M:%S") >= MONITOR_END_TIME:
+    if not market_clock.entry_allowed():
         return "ENTRY_WINDOW_CLOSED"
     # 주문 응답 유실 시 중복 전송을 막기 위해 시도 전에 계획을 기록한다.
     # 명시적/불명확한 주문 실패도 자동 재주문하지 않는다.

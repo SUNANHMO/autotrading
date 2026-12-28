@@ -9,7 +9,8 @@ from lead_candidate_history import save_candidate_history
 from etf_history_archive import archive_program_history
 from market_program_archive import collect_today
 from etf_live_scheduler import EtfLiveScheduler
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
+import market_clock
 from telegram_log import log
 from a_config import (
 	TOKEN_TIME,
@@ -19,16 +20,9 @@ from a_config import (
 	LEAD_KOSPI_MA20_ENABLED,
 	NXT_TAKE_PROFIT_TIME,
 	KRX_TAKE_PROFIT_TIME,
-	MONITOR_START_TIME,
-	FORCE_SELL_TIME,
 	SEARCH_TIME,
-	BUY_TIME,
 	MORNING_CHECK_TIME,
-	AFTERNOON_CHECK_TIME,
-	BUY_CHECK_TIME,
 	CANCEL_TAKE_PROFIT_TIME,
-	MONITOR_END_TIME,
-	shift_time,
 	relative_time,
 	)
 from b_auth import get_token
@@ -181,6 +175,9 @@ def history_alert_once(message):
 def check_program_history(token, stock_code="005930", *, persist_live=True):
 	"""전체 페이지와 수급 금액을 검증한 뒤에만 과거 데이터를 저장한다."""
 	import os
+	archive_session = market_clock.session()
+	archive_end = (archive_session.closed or archive_session.expected_close)
+	archive_end = (archive_end + timedelta(minutes=1)).strftime("%H%M%S") if archive_end else CANCEL_TAKE_PROFIT_TIME.replace(":", "")
 	import tempfile
 	from c2_program import parse_amount
 
@@ -231,7 +228,7 @@ def check_program_history(token, stock_code="005930", *, persist_live=True):
 				tm = str(row.get("tm", "")).strip()
 				# 보관용 조회는 전체 페이지를 요청하되 저장 범위 밖 행은 제외한다.
 				# 실시간 전략의 엄격한 검증 방식은 변경하지 않는다.
-				if not persist_live and len(tm) == 6 and tm.isdigit() and not (KRX_TAKE_PROFIT_TIME.replace(":", "") <= tm <= CANCEL_TAKE_PROFIT_TIME.replace(":", "")):
+				if not persist_live and len(tm) == 6 and tm.isdigit() and not (KRX_TAKE_PROFIT_TIME.replace(":", "") <= tm <= archive_end):
 					continue
 				if len(tm) != 6 or not tm.isdigit():
 					raise ValueError(f"잘못된 수급 시간: {tm!r}")
@@ -295,10 +292,11 @@ def check_program_history(token, stock_code="005930", *, persist_live=True):
 		# 장중 조회 결과는 09:00 부근부터 현재까지 충분히 최신이어야 한다.
 		now = datetime.now()
 		current = now.strftime("%H%M%S")
-		if relative_time(MONITOR_START_TIME, 65, compact=True) <= current < MONITOR_END_TIME.replace(":", ""):
-			market_rows = [row for row in all_rows if relative_time(MONITOR_START_TIME, 5, compact=True) <= row["tm"] <= current]
-			if not market_rows or market_rows[0]["tm"] > relative_time(MONITOR_START_TIME, 65, compact=True):
-				raise ValueError(f"{relative_time(MONITOR_START_TIME, 5)} 시작 수급 기록 누락")
+		session = market_clock.session(now)
+		if persist_live and session.opened and session.entry_allowed(now) and now >= session.opened + timedelta(minutes=1):
+			market_rows = [row for row in all_rows if session.opened.strftime("%H%M%S") <= row["tm"] <= current]
+			if not market_rows or market_rows[0]["tm"] > (session.opened+timedelta(minutes=1)).strftime("%H%M%S"):
+				raise ValueError(f"{session.opened:%H:%M:%S} 시작 수급 기록 누락")
 			latest_dt = datetime.strptime(
 				now.strftime("%Y%m%d") + market_rows[-1]["tm"], "%Y%m%d%H%M%S",
 			)
@@ -364,6 +362,13 @@ async def main():
         "websocket_started": False,
     }
 
+    clock_alerts = set()
+
+    def clock_alert(key, message):
+        if key not in clock_alerts:
+            clock_alerts.add(key)
+            asyncio.create_task(asyncio.to_thread(log, message))
+
     ACCOUNT_RETRY_INTERVAL = 30
 
     last_account_retry = {
@@ -379,6 +384,10 @@ async def main():
                 last_date = now.date()
                 token = None
                 etf_live.reset_day()
+                clock_alerts.clear()
+                if websocket is not None:
+                    await websocket.stop()
+                    websocket = None
                 
                 for key in executed:
                     executed[key] = False
@@ -399,13 +408,39 @@ async def main():
                 await asyncio.sleep(30)
                 continue
 
+            session = market_clock.session(now)
+            open_at = session.expected_open
+            lead_deadline = session.lead_deadline()
+            close_at = session.expected_close if not session.close_conflict else None
+            closing_now = session.close_allowed(now)
+            finish_at = session.end_processing()
+            # A missing close signal is never interpreted as an ordinary or delayed close.
+            if current >= "09:00:30" and not open_at and not session.closed:
+                clock_alert("open_unknown", "★MARKET_OPEN_TIME_UNKNOWN: 개장 알림 대기; 자동 신규 진입 보류")
+            if current >= "15:20:30" and not session.auction and not session.closed:
+                clock_alert("close_unknown", "★MARKET_CLOSE_TIME_UNKNOWN: 마감 알림 미수신(지연장 가능); 보유 시 직접 확인")
+            if current >= "16:20:30" and not session.auction and not session.closed:
+                clock_alert("close_late_unknown", "★MARKET_CLOSE_TIME_STILL_UNKNOWN: 자동 청산 미확인; 앱에서 보유 확인")
+            if session.auction and not session.expected_close and not session.closed:
+                clock_alert("close_countdown", "★MARKET_CLOSE_COUNTDOWN_UNKNOWN: 마감잔여시간 없음; 유효한 0s 마감 알림 동안만 ETF 청산, 주도주 강제매도 시간 미확인")
+            if session.close_conflict:
+                clock_alert("close_conflict", "★MARKET_CLOSE_CONFLICT: 마감 예상시간 불일치; 앱에서 직접 확인")
+            if session.closed and not session.auction:
+                clock_alert("missed_auction", "★MARKET_AUCTION_MISSED: 마감전 알림 누락; 보유 여부 직접 확인")
+            if open_at and not session.opened and now >= open_at + timedelta(minutes=1) and not session.closed:
+                clock_alert("open_unconfirmed", "★MARKET_OPEN_UNCONFIRMED: 실제 개장 알림 미수신; ETF 신규 진입 보류")
+            if close_at and now >= close_at and not session.closed:
+                clock_alert("close_unconfirmed", "★MARKET_CLOSE_UNCONFIRMED: 예상 마감 도달; 신규 청산 주문 중단, 앱 확인")
+
             if token is None:
                 token = await asyncio.to_thread(get_token)
 
             if (
                 token
                 and websocket is None
-                and MORNING_CHECK_TIME <= current < CANCEL_TAKE_PROFIT_TIME
+                and MORNING_CHECK_TIME <= current
+                and not executed["cancel_tp"]
+                and (finish_at is None or now < finish_at + timedelta(minutes=5))
                 and not executed["websocket_started"]
             ):
                 websocket = WebSocketClient(token)
@@ -413,17 +448,17 @@ async def main():
                 executed["websocket_started"] = True
                 print("BACKGROUND WEBSOCKET START REQUESTED")
 
-            if token and relative_time(TOKEN_TIME, 60) <= current < MONITOR_END_TIME:
+            if token and relative_time(TOKEN_TIME, 60) <= current and now < session.entry_deadline() and not session.auction and not session.closed:
                 etf_live.prepare_history(token, now)
 
             # ETF gap/volume entry is independent of Samsung program history.
-            if token and relative_time(MONITOR_START_TIME, 5) <= current < MONITOR_END_TIME:
+            if token and session.entry_allowed(now):
                 if not etf_live.ready:
                     etf_live.initialize(now)
                 await etf_live.tick(token, websocket, now)
 
             # 15:20 이후 ETF 지정가 주문 정리 및 시장가 청산
-            if token and MONITOR_END_TIME <= current < CANCEL_TAKE_PROFIT_TIME:
+            if token and closing_now:
                 await etf_live.close(token, websocket)
 
             # 06:55 시스템 점검
@@ -588,7 +623,7 @@ async def main():
 
             # 08:30 KRX 익절 주문
             if (
-                KRX_TAKE_PROFIT_TIME <= current < MONITOR_START_TIME
+                lead_deadline is not None and lead_deadline - timedelta(minutes=30) <= now < lead_deadline - timedelta(seconds=5)
                 and not executed["krx_tp"]
             ):
                 executed["krx_tp"] = True
@@ -603,7 +638,7 @@ async def main():
 
             # 08:59:55 실시간 감시 준비
             if (
-                MONITOR_START_TIME <= current < relative_time(MONITOR_START_TIME, 15)
+                lead_deadline is not None and lead_deadline - timedelta(seconds=5) <= now < lead_deadline
                 and not executed["monitor"]
             ):
                 executed["monitor"] = True
@@ -635,7 +670,7 @@ async def main():
 
             # 08:59:55 신규 매수 주문
             if (
-                BUY_TIME <= current < relative_time(MONITOR_START_TIME, 15)
+                session.lead_allowed(now)
                 and not executed["buy"]
             ):
                 executed["buy"] = True
@@ -685,10 +720,11 @@ async def main():
                                 expected_price * 1.01
                             )
 
-                            order_no = buy(
+                            order_no = await asyncio.to_thread(buy,
                                 token,
                                 state["candidate_code"],
                                 buy_price,
+                                opening_at=lead_deadline,
                             )
 
                             if order_no:
@@ -698,7 +734,8 @@ async def main():
 
             # 15:15 토큰 갱신 및 시스템 점검
             if (
-                AFTERNOON_CHECK_TIME <= current < FORCE_SELL_TIME
+                close_at is not None and closing_now
+                and close_at - timedelta(minutes=10) + timedelta(seconds=5) <= now < close_at - timedelta(minutes=5)
                 and not executed["afternoon_check"]
             ):
                 executed["afternoon_check"] = True
@@ -723,7 +760,7 @@ async def main():
 
             # 15:25 기존 보유분 강제 매도
             if (
-                FORCE_SELL_TIME <= current < relative_time(FORCE_SELL_TIME, 60)
+                session.lead_force_due(now)
                 and not executed["force_sell"]
             ):
                 executed["force_sell"] = True
@@ -734,17 +771,17 @@ async def main():
                     and state.get("position_origin") == "existing"
                 ):
                     log("FORCE_EXISTING")
-                    order_no = market_sell(token)
+                    order_no = await asyncio.to_thread(market_sell, token, closing=True)
 
                     if not order_no:
                         log("★FORCE_SELL")
 
                 else:
-                    print("15:25: 신규 매수분은 익일까지 보유 가능")
+                    print("[주도주 마감 점검] 신규 매수분은 익일까지 보유 가능")
 
             # 당일 매수 점검
             if (
-                BUY_CHECK_TIME <= current < relative_time(BUY_CHECK_TIME, 60)
+                lead_deadline is not None and lead_deadline - timedelta(minutes=5) <= now < lead_deadline - timedelta(minutes=4)
                 and not executed["buy_check"]
             ):
                 executed["buy_check"] = True
@@ -757,7 +794,7 @@ async def main():
 
             # 15:31 하루 마감 처리
             if (
-                CANCEL_TAKE_PROFIT_TIME <= current < relative_time(CANCEL_TAKE_PROFIT_TIME, 60)
+                finish_at is not None and finish_at <= now < finish_at + timedelta(minutes=5)
                 and not executed["cancel_tp"]
             ):
                 executed["cancel_tp"] = True
@@ -810,6 +847,7 @@ async def main():
                     archive_path, archive_count, archive_updated = await asyncio.to_thread(
                         archive_program_history, closing_rows,
                         trading_date=now.strftime("%Y%m%d"),
+                        end_time=finish_at.strftime("%H%M%S"),
                     )
                     print(f"[수급 날짜별 저장] {archive_path}: {archive_count}건, "
                           f"{'갱신' if archive_updated else '기존 파일 유지'}")

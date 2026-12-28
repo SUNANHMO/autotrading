@@ -10,7 +10,8 @@ from ops_log import allow, clear
 from etf_fill_notice import flush
 from etf_gap_volume import (VERSION, WAIT, NONE, decide, touch_target, fetch_history, fetch_first_minute, minute_window, load_cached_history, fetch_retest_bars, retest_bar_target)
 from kiwoom_rest import cooldown_remaining
-from a_config import shift_time, MONITOR_END_TIME
+import market_clock
+from datetime import timedelta
 from datetime import datetime
 from decimal import Decimal
 
@@ -41,7 +42,8 @@ class EtfLiveScheduler:
 
     def prepare_history(self, token, now):
         day = now.strftime('%Y%m%d')
-        deadline = datetime.strptime(day + shift_time('08:55:00',compact=True), '%Y%m%d%H%M%S')
+        session = market_clock.session(now)
+        deadline = session.expected_open - timedelta(minutes=5) if session.expected_open else None
         if not self.cache_checked:
             self.cache_checked = True
             self.history = load_cached_history(now.date())
@@ -61,12 +63,12 @@ class EtfLiveScheduler:
             self.history_attempt = time.monotonic()
         if self.history is not None:
             return
-        if now >= deadline:
+        if deadline is not None and now >= deadline:
             if not self.history_warned:
                 self.history_warned = True
                 print('[ETF history unavailable] 장전 준비 실패; 데이터 복구 계속')
                 asyncio.create_task(asyncio.to_thread(log,'★ETF_HISTORY_NOT_READY'))
-        close_deadline = datetime.strptime(day + MONITOR_END_TIME.replace(':',''), '%Y%m%d%H%M%S')
+        close_deadline = market_clock.session(now).entry_deadline()
         if now >= close_deadline:
             return
         # Failed history retries: 60, 120, 240, 480, max 600 seconds.
@@ -128,12 +130,12 @@ class EtfLiveScheduler:
             self.first_task = None
             self.first_attempt = time.monotonic()
         # Avoid hammering REST all day on a holiday or prolonged opening delay.
-        scheduled = datetime.strptime(day + shift_time('09:00:00',compact=True), '%Y%m%d%H%M%S')
+        scheduled = market_clock.session(now).opened
         interval = 2 if (now-scheduled).total_seconds() < 300 else 10
         if self.first is None and self.first_task is None and cooldown_remaining() <= 0 and time.monotonic()-self.first_attempt >= interval:
             self.first_attempt = time.monotonic()
-            deadline = datetime.strptime(day + MONITOR_END_TIME.replace(':',''), '%Y%m%d%H%M%S')
-            self.first_task = asyncio.create_task(asyncio.to_thread(fetch_first_minute,token,day,shift_time('09:00:00',compact=True), deadline=deadline))
+            deadline = market_clock.session(now).entry_deadline()
+            self.first_task = asyncio.create_task(asyncio.to_thread(fetch_first_minute,token,day,market_clock.session(now).opened.strftime("%H%M%S"), deadline=deadline))
 
     def _poll_retest(self, token, day, now):
         if self.retest_task is not None and self.retest_task.done():
@@ -146,8 +148,8 @@ class EtfLiveScheduler:
             self.retest_attempt = time.monotonic()
         if self.retest is None and self.retest_task is None and cooldown_remaining() <= 0 and time.monotonic()-self.retest_attempt >= 10:
             self.retest_attempt = time.monotonic()
-            deadline = datetime.strptime(day + MONITOR_END_TIME.replace(':',''), '%Y%m%d%H%M%S')
-            self.retest_task = asyncio.create_task(asyncio.to_thread(fetch_retest_bars, token, day, shift_time('09:00:00',compact=True), deadline=deadline))
+            deadline = market_clock.session(now).entry_deadline()
+            self.retest_task = asyncio.create_task(asyncio.to_thread(fetch_retest_bars, token, day, market_clock.session(now).opened.strftime("%H%M%S"), deadline=deadline))
 
     def _finalize(self, state, target, websocket, now, *, retest=False, recovered=False):
         state.update(gap_target=target, gap_signal_armed=True, entry_kind='retest' if retest else 'normal',
@@ -170,7 +172,7 @@ class EtfLiveScheduler:
         return (state.get("gap_target") or "NONE") if state.get("decision_final") else "NONE"
 
     async def tick(self, token, websocket, now):
-        if not self.ready or now.strftime('%H:%M:%S') >= MONITOR_END_TIME:
+        if not self.ready or not market_clock.entry_allowed(now):
             return
         if self.mode_change_blocked:
             # Existing holdings can still be stopped; no new entries.
@@ -188,7 +190,7 @@ class EtfLiveScheduler:
         if state.get('closing_started'):
             return
         if not state.get('decision_final'):
-            scheduled = shift_time('09:01:00',compact=True)
+            scheduled = (market_clock.session(now).opened + timedelta(minutes=1)).strftime("%H%M%S")
             if now.strftime('%H%M%S') < scheduled:
                 return
             if not (self.history and self.history['day'] == day):
@@ -207,7 +209,7 @@ class EtfLiveScheduler:
                 # when it is in the scheduled opening minute or shortly after.
                 if observed and len(observed) >= 4 and not self.first:
                     earliest_start, _ = minute_window(day + observed[:4] + '00')
-                    scheduled_open = datetime.strptime(day + shift_time('09:00:00',compact=True),'%Y%m%d%H%M%S')
+                    scheduled_open = market_clock.session(now).opened
                     if now < earliest_start and (now-scheduled_open).total_seconds() < 120:
                         return
                 self._poll_first(token,day,now)
@@ -355,7 +357,7 @@ class EtfLiveScheduler:
             await asyncio.to_thread(flush)
             self.next_close_check = time.monotonic() + (15 if status in ('WAIT_ACCOUNT','WAIT_CLOSING_FILL') else 30 if status=='CLOSING_FLAT' else 3)
             if status != self.last_logged_status:
-                print(f"[ETF 15:20 청산] {status}")
+                print(f"[ETF 마감 청산] {status}")
                 self.last_logged_status = status
         except Exception as exc:
             print(f"[ETF 청산 처리 오류] {exc}")

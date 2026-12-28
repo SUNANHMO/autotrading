@@ -5,11 +5,12 @@ import re
 import threading
 import requests
 from kiwoom_rest import post as kiwoom_post
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from telegram_log import log
 from ops_log import allow, clear, DEBUG_LOG
-from a_config import (BUY_RATIO, TAKE_PROFIT_RATE, REST_HOST, STOP_LOSS_RATE, MONITOR_END_TIME,)
+from a_config import (BUY_RATIO, TAKE_PROFIT_RATE, REST_HOST, STOP_LOSS_RATE,)
+import market_clock
 from c2_program import (get_trading_days_passed, get_day_data, parse_amount,)
 from e_state import load_state, save_state
 
@@ -18,7 +19,7 @@ from e_state import load_state, save_state
 # 키움 REST API
 # ==========================================================
 
-def _request(token, api_id, data, *, not_after=None):
+def _request(token, api_id, data, *, not_after=None, permit=None):
 	url = REST_HOST + "/api/dostk/ordr"
 
 	headers = {
@@ -35,6 +36,7 @@ def _request(token, api_id, data, *, not_after=None):
 		json=data,
 		timeout=10,
 		not_after=not_after,
+		permit=permit,
 	)
 
 	response.raise_for_status()
@@ -167,16 +169,16 @@ def _diagnose_zero_buy_power(token):
             pass
 
 
-def fn_kt10000(token, data, cont_yn="N", next_key="", *, not_after=None):
-	return _request(token, "kt10000", data, not_after=not_after)
+def fn_kt10000(token, data, cont_yn="N", next_key="", *, not_after=None, permit=None):
+	return _request(token, "kt10000", data, not_after=not_after, permit=permit)
 
 
-def fn_kt10001(token, data, cont_yn="N", next_key=""):
-	return _request(token, "kt10001", data)
+def fn_kt10001(token, data, cont_yn="N", next_key="", *, not_after=None, permit=None):
+	return _request(token, "kt10001", data, not_after=not_after, permit=permit)
 
 
-def fn_kt10003(token, data, cont_yn="N", next_key=""):
-	return _request(token, "kt10003", data)
+def fn_kt10003(token, data, cont_yn="N", next_key="", *, permit=None):
+	return _request(token, "kt10003", data, permit=permit)
 
 
 # ==========================================================
@@ -232,7 +234,14 @@ def get_upper_price(price):
 # 기존 주도주 매수 주문
 # ==========================================================
 
-def buy(token, code, buy_price):
+def buy(token, code, buy_price, *, opening_at=None):
+	if opening_at is None:
+		opening_at = market_clock.session().lead_deadline()
+		if not market_clock.session().lead_allowed(datetime.now()):
+			opening_at = None
+	if not opening_at or not market_clock.session().lead_submission_allowed(datetime.now(), opening_at):
+		log("★LEAD_OPEN_TIME_UNAVAILABLE")
+		return None
 	state = load_state()
 
 	if state.get("holding") and int(state.get("qty") or 0) > 0:
@@ -263,7 +272,8 @@ def buy(token, code, buy_price):
 	}
 
 	try:
-		result = fn_kt10000(token, data)
+		result = fn_kt10000(token, data, not_after=opening_at + timedelta(seconds=10),
+			permit=lambda: market_clock.session().lead_submission_allowed(datetime.now(), opening_at))
 
 	except Exception as e:
 		log(f"★BUY_API_{type(e).__name__}")
@@ -477,7 +487,7 @@ def cancel_take_profit(token, *, retain_state=False):
 # 기존 주도주 시장가 매도
 # ==========================================================
 
-def market_sell(token):
+def market_sell(token, *, closing=False):
 	state = load_state()
 
 	qty = int(state.get("qty") or 0)
@@ -503,7 +513,7 @@ def market_sell(token):
 	}
 
 	try:
-		result = fn_kt10001(token, data)
+		result = fn_kt10001(token, data, permit=market_clock.close_allowed if closing else None)
 
 	except Exception as e:
 		log(f"★SELL_API_{type(e).__name__}")
@@ -667,8 +677,8 @@ def etf_buy(token, code, qty, buy_price):
 	}
 
 	try:
-		deadline = datetime.combine(datetime.now().date(), datetime.strptime(MONITOR_END_TIME, "%H:%M:%S").time())
-		result = fn_kt10000(token, data, not_after=deadline)
+		deadline = market_clock.session().entry_deadline()
+		result = fn_kt10000(token, data, not_after=deadline, permit=market_clock.entry_allowed)
 
 	except Exception as e:
 		log(f"★ETF_BUY_API_{type(e).__name__}")
@@ -738,8 +748,8 @@ def etf_market_sell(token, code, qty):
 	"""
 	ETF 마감 정리용 KRX 시장가 매도.
 
-	스케줄러에서 15:20~15:30 시간대를 관리한다.
-	이 함수 자체는 시간 확인이나 주문 중복 방지를 하지 않는다.
+	0s 마감 동시호가 확인 후에만 전송하며 REST 잠금 안에서도 시간을 재검증한다.
+	주문 중복 방지는 ETF 실행 엔진이 관리한다.
 	"""
 
 	qty = int(qty or 0)
@@ -758,7 +768,7 @@ def etf_market_sell(token, code, qty):
 	}
 
 	try:
-		result = fn_kt10001(token, data)
+		result = fn_kt10001(token, data, permit=market_clock.close_allowed)
 
 	except Exception as e:
 		log(f"★ETF_MARKET_SELL_API_{type(e).__name__}")
@@ -801,7 +811,7 @@ def etf_cancel_order(token, code, order_no):
 	}
 
 	try:
-		result = fn_kt10003(token, data)
+		result = fn_kt10003(token, data, permit=market_clock.close_allowed)
 
 		if not isinstance(result, dict):
 			log("★ETF_CANCEL_RESPONSE")
